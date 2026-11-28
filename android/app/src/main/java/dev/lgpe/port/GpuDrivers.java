@@ -146,6 +146,50 @@ final class GpuDrivers {
         return r;
     }
 
+    /** The file chooser for a .zip (a driver here, a mod in the sidebar). */
+    static android.content.Intent zipPicker() {
+        android.content.Intent pick = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+        pick.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        pick.setType("*/*");
+        pick.putExtra(android.content.Intent.EXTRA_MIME_TYPES,
+                      new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        return pick;
+    }
+
+    /** The driver chosen for the next start (larecomp.ini gpu_driver): a folder of gpu_drivers, "" = the system's. */
+    static String chosen(Context ctx) {
+        String ini = read(new File(ctx.getFilesDir(), "larecomp.ini"));
+        if (ini == null) return "";
+        for (String l : ini.split("\r?\n")) {
+            int eq = l.indexOf('=');
+            if (eq > 0 && l.substring(0, eq).trim().equals("gpu_driver")) return l.substring(eq + 1).trim();
+        }
+        return "";
+    }
+
+    /**
+     * Chooses a driver for the next start from outside the game (the picker): only larecomp.ini's gpu_driver line
+     * changes, written to a new file that replaces the old one. The runtime owns the file and rewrites all of it from
+     * memory (settings_store), so this is never done while the game process runs (the caller checks).
+     */
+    static boolean choose(Context ctx, String id) {
+        if (id == null || id.contains("\n") || id.contains("\r") || id.contains("/")) return false;
+        File ini = new File(ctx.getFilesDir(), "larecomp.ini"), tmp = new File(ctx.getFilesDir(), "larecomp.ini.tmp");
+        if (ini.length() > 60000) return false;  // (read() stops at 64 KB: never write back a cut file)
+        String old = read(ini), body = old != null ? old : "", line = "gpu_driver = " + id;
+        Matcher m = Pattern.compile("(?m)^[ \\t]*gpu_driver[ \\t]*=[^\\r\\n]*").matcher(body);
+        String now = m.find() ? body.substring(0, m.start()) + line + body.substring(m.end())
+                              : body + (body.isEmpty() || body.endsWith("\n") ? "" : "\n") + line + "\n";
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(tmp)) {
+            o.write(now.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            o.getFD().sync();
+        } catch (IOException e) {
+            tmp.delete();
+            return false;
+        }
+        return tmp.renameTo(ini);
+    }
+
     /** Removes an installed driver (only folders under files/gpu_drivers). */
     static void remove(Context ctx, String id) {
         if (id == null || id.isEmpty() || id.contains("/") || id.contains("..")) return;

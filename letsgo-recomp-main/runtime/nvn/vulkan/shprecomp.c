@@ -1,7 +1,7 @@
 // Shader precompile at setup (the interface and its limits: shprecomp.h). One pass: shscan.c finds the distinct
 // stages in romfs.bin and exefs/main, then workers translate each with the keys of shscan_keys and compile the GLSL
-// with vk_glsl_to_spirv, which writes cache/spirv/<hash of the text>.spv. That cache is keyed on the GLSL text alone,
-// so a stage compiled here is found by the renderer whenever the draw's real key gives the same text - 216 of the 248
+// with vk_glsl_to_spirv, which writes cache/spirv/<hash of the text>.spv. That cache is keyed on the GLSL text (and
+// the SPIR-V version: here, with no device yet, Vulkan 1.3's - a 1.1 / 1.2 driver compiles its own in play), so a stage compiled here is found by the renderer whenever the draw's real key gives the same text - 216 of the 248
 // programs of the warm list's recorded route on Pikachu 1.0.0 (host test runtime/nvn/tests/shprecomp_test.c,
 // 2026-11-27); the rest are stages in no file, effects' vertex shaders left out, and one fragment shader whose vertex
 // shader leaves a varying out.

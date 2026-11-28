@@ -161,7 +161,13 @@ static void count_spirv(bool compiled) {
 }
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
     bool opt = opt_mode() == 2 || (opt_mode() == 1 && stage != STAGE_VERTEX);
+    // The SPIR-V version the driver takes: 1.6 for Vulkan 1.3, 1.5 for 1.2, 1.3 for 1.1 (device.c g_vk.api; before
+    // there is a device - the setup's precompile - 1.3's). The older ones are cached apart; 1.3's keep their keys.
+    shaderc_env_version env = g_vk.api && g_vk.api < VK_API_VERSION_1_2   ? shaderc_env_version_vulkan_1_1
+                              : g_vk.api && g_vk.api < VK_API_VERSION_1_3 ? shaderc_env_version_vulkan_1_2
+                                                                          : shaderc_env_version_vulkan_1_3;
     uint64_t h = src_hash(src, stage) ^ (opt ? 0x6f70742d6f6e2121ull : 0);  // (optimised SPIR-V cached apart)
+    if (env != shaderc_env_version_vulkan_1_3) h ^= 0x9e3779b97f4a7c15ull * (uint64_t)env;
     static int nocache = -1;
     if (nocache < 0) nocache = getenv("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
     bool skip = nocache || vk_spirv_cache_bypass;
@@ -170,7 +176,7 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     static __thread shaderc_compiler_t comp;
     if (!comp) comp = shaderc_compiler_initialize();
     shaderc_compile_options_t o = shaderc_compile_options_initialize();
-    shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+    shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, env);
     shaderc_compile_options_set_optimization_level(o, opt ? shaderc_optimization_level_performance : shaderc_optimization_level_zero);
     shaderc_compilation_result_t r = shaderc_compile_into_spv(comp, src, strlen(src), kind_of(stage), name, "main", o);
     shaderc_compile_options_release(o);

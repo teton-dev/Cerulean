@@ -24,13 +24,15 @@ import java.util.List;
  * badge for Pikachu, a star of petals for Eevee). Everything is sized from the view's size, so it fits any screen.
  *
  * Touch: tap a slice to select it, tap it again to start, hold it to set the game up (again). Controller: left / right
- * (d-pad, stick, L / R) choose, A starts (A or B: the controller layout is a setting of the game, unknown here), X or
- * Y sets the selected game up. "Licenses" in the top right corner, or Select, shows the licenses.
+ * (d-pad, stick, L / R) choose, A starts (A or B: the controller layout is a setting of the game, unknown here), X sets
+ * the selected game up (and holds its save import and export), Y imports a GPU driver. "GPU driver" and "Licenses" in
+ * the top right corner do the same by touch; Select shows the licenses too.
  */
 final class GamePickerView extends View {
     interface Listener {
         void onChosen(Entry e);
         void onSetup(Entry e);  // set the game up from the player's files (again)
+        void onDriver();        // import a GPU driver (GpuDrivers)
         void onLicenses();
     }
 
@@ -71,7 +73,8 @@ final class GamePickerView extends View {
             sub = new Paint(Paint.ANTI_ALIAS_FLAG), mark = new Paint(Paint.ANTI_ALIAS_FLAG),
             line = new Paint(Paint.ANTI_ALIAS_FLAG), pill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path(), shape = new Path();
-    private final RectF rect = new RectF(), licenses = new RectF();  // (licenses: the corner label's touch area)
+    // (licenses, driver: the corner labels' touch areas)
+    private final RectF rect = new RectF(), licenses = new RectF(), driver = new RectF();
 
     GamePickerView(Context c, List<Entry> games, int initial, Listener l) {
         super(c);
@@ -208,12 +211,14 @@ final class GamePickerView extends View {
             edge.setStrokeWidth(Math.max(3f, h * 0.012f));
             c.drawPath(path, edge);
         }
-        // the licenses label, in the top right corner
+        // the licenses and GPU driver labels, in the top right corner
         float ls = h * 0.032f, inset = h * 0.04f;
         sub.setTextSize(ls);
-        float lw = sub.measureText("Licenses");
+        float lw = sub.measureText("Licenses"), dw = sub.measureText("GPU driver");
         licenses.set(w - lw - 2 * inset, 0, w, ls + 2 * inset);  // (wider than the text, for a finger)
         c.drawText("Licenses", licenses.centerX(), inset + ls, sub);
+        driver.set(licenses.left - dw - 2 * inset, 0, licenses.left, ls + 2 * inset);
+        c.drawText("GPU driver", driver.centerX(), inset + ls, sub);
         // the message line, on a dark pill at the bottom
         String m = message;
         if (m != null && !m.isEmpty()) {
@@ -311,10 +316,15 @@ final class GamePickerView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
-        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) downOnLicenses = licenses.contains(ev.getX(), ev.getY());
-        if (downOnLicenses) {  // (the corner is not part of the slice under it)
-            if (ev.getActionMasked() == MotionEvent.ACTION_UP && licenses.contains(ev.getX(), ev.getY()) && !busy)
-                listener.onLicenses();
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            downOnLicenses = licenses.contains(ev.getX(), ev.getY());
+            downOnDriver = driver.contains(ev.getX(), ev.getY());
+        }
+        if (downOnLicenses || downOnDriver) {  // (the corner is not part of the slice under it)
+            if (ev.getActionMasked() == MotionEvent.ACTION_UP && !busy) {
+                if (downOnLicenses && licenses.contains(ev.getX(), ev.getY())) listener.onLicenses();
+                if (downOnDriver && driver.contains(ev.getX(), ev.getY())) listener.onDriver();
+            }
             return true;
         }
         int i = sliceAt(ev.getX(), ev.getY());
@@ -331,7 +341,7 @@ final class GamePickerView extends View {
         }
         return true;
     }
-    private boolean downOnSelected, downOnLicenses;
+    private boolean downOnSelected, downOnLicenses, downOnDriver;
 
     /** Keys from the activity. True when used. */
     boolean key(KeyEvent e) {
@@ -345,8 +355,11 @@ final class GamePickerView extends View {
         case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_SPACE:
             if (e.getRepeatCount() == 0) choose();
             return true;
-        case KeyEvent.KEYCODE_BUTTON_X: case KeyEvent.KEYCODE_BUTTON_Y:
+        case KeyEvent.KEYCODE_BUTTON_X:
             if (e.getRepeatCount() == 0 && !busy && !games.isEmpty()) listener.onSetup(games.get(sel));
+            return true;
+        case KeyEvent.KEYCODE_BUTTON_Y:
+            if (e.getRepeatCount() == 0 && !busy) listener.onDriver();
             return true;
         case KeyEvent.KEYCODE_BUTTON_SELECT:
             if (e.getRepeatCount() == 0 && !busy) listener.onLicenses();

@@ -438,6 +438,7 @@ static int fmtlist_mode(void) {
         if (v[0]) m = atoi(v);
 #endif
         if (getenv("LARECOMP_VK_FMTLIST")) m = atoi(getenv("LARECOMP_VK_FMTLIST"));
+        if (!g_vk.fmt_list) m = 0;  // (a Vulkan 1.1 driver without VK_KHR_image_format_list)
         LOG("[vk] image format lists: %s\n", m ? "on (own format + sRGB twin)" : "off (mutable, any format)");
     }
     return m;
@@ -1339,7 +1340,8 @@ static VkSampler sampler_create(const NvnSamplerDesc *d, bool shadow_linear) {
         switch (d->wrap[i]) {
         case 0: case 7: modes[i] = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; break;
         case 1: modes[i] = VK_SAMPLER_ADDRESS_MODE_REPEAT; break;
-        case 2: case 3: modes[i] = VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE; break;
+        // (a Vulkan 1.1 driver without VK_KHR_sampler_mirror_clamp_to_edge: mirrored repeat, the same within [-1, 2])
+        case 2: case 3: modes[i] = g_vk.mirror_clamp ? VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT; break;
         case 4: case 5: modes[i] = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER; border = true; break;
         case 6: modes[i] = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT; break;
         default: modes[i] = VK_SAMPLER_ADDRESS_MODE_REPEAT;

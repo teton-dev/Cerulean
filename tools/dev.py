@@ -152,7 +152,7 @@ def cmd_runtime(args):
              f'-DLGPE_GAMELIB_CFLAGS={gamelib_cflags()}',
              f'-DLGPE_GAMELIB_UNOPTIMIZED={gamelib_unoptimized()}',
              f'-DLGPE_GAMELIB_API={android_kit.GAMELIB_API}'])
-    run([cmake, '--build', RUNTIME_BUILD, '--target', 'lgpe', 'lgpe_python', 'lgpe_hactool', '-j', str(args.jobs)])
+    run([cmake, '--build', RUNTIME_BUILD, '--target', 'lgpe', 'lgpe_python', 'lgpe_hactool', 'lgpe_vkprobe', '-j', str(args.jobs)])
 
 
 def runtime_gamelib_id():

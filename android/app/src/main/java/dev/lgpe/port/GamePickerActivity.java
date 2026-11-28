@@ -27,6 +27,10 @@ import java.util.concurrent.ExecutorService;
  * on the device from the player's own files (SetupActivity, SetupService). The chosen one's library is staged into the
  * code cache and the game runs in GameActivity (its own process), in this task: the picker closes as it starts, so
  * the app is one screen in the recent apps, and launching it again while the game runs returns to the game.
+ *
+ * GPU driver: when the picker opens, the driver the game would start on is checked (VulkanCheck). One that can't run
+ * the game is said on the picker, and setting a game up asks first (openSetup); Y or "GPU driver" imports a driver
+ * (GpuDrivers), chosen for the next start when it can run the game.
  */
 public final class GamePickerActivity extends Activity implements GamePickerView.Listener {
     /** (from SetupActivity's Play) the title to start once the picker shows */
@@ -40,6 +44,9 @@ public final class GamePickerActivity extends Activity implements GamePickerView
     private UpdatePrompt updates;
     private static boolean maliShown;  // (the warning once per process)
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private static final int PICK_DRIVER = 0x4347;
+    private volatile VulkanCheck.Result vk;  // the driver check's latest answer (null: still running)
+    private boolean importing;
     private final Runnable refresh = this::refresh;
 
     @Override
@@ -65,17 +72,26 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         updates = new UpdatePrompt(this, () -> currentGame == null && !picker.busy() && !SetupStatus.read(this).alive());
         if (playWhenShown == null && (in == null || !in.hasExtra("relaunchData"))) updates.check();
         relaunch(getIntent());
-        if (!maliShown) {
-            new Thread(() -> {
-                if (!GpuCheck.isMali(this)) return;
-                runOnUiThread(() -> {
-                    if (isDestroyed() || maliShown) return;
+        checkGpu();
+    }
+
+    /** The driver check (VulkanCheck), then the Mali warning: whichever applies goes on the picker's message line. */
+    private void checkGpu() {
+        new Thread(() -> {
+            VulkanCheck.Result r = VulkanCheck.forGame(this);
+            vk = r;
+            boolean old = r.state == VulkanCheck.State.NOT_USABLE;
+            boolean mali = !old && !maliShown && GpuCheck.isMali(this);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                if (old) picker.setMessage(r.describe() + "\nPress Y or tap GPU driver to import one that supports it.");
+                else if (mali && !maliShown) {
                     maliShown = true;
                     picker.setMessage("This device has an Arm Mali GPU, which has only preliminary support:\n"
                                       + "expect bugs.");
-                });
-            }, "lgpe-gpucheck").start();
-        }
+                }
+            });
+        }, "lgpe-gpucheck").start();
     }
 
     /** The game asked to start again in a new process (GameActivity.restartProcess: a GPU driver change). */
@@ -114,7 +130,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         fullscreen();
         games = GameFolders.gamesDir(this);
         if (!SetupStatus.read(this).alive()) GameFolders.recover(this);  // (never between a running install's renames)
-        picker.setBusy(false);
+        picker.setBusy(importing);
         if (games == null) picker.setMessage("Game storage is unavailable.");
         refresh();
         picker.requestFocus();
@@ -165,7 +181,87 @@ public final class GamePickerActivity extends Activity implements GamePickerView
 
     @Override
     public void onSetup(GamePickerView.Entry e) {
-        startActivity(new Intent(this, SetupActivity.class).putExtra(SetupActivity.EXTRA_TITLE, e.key));
+        openSetup(new Intent(this, SetupActivity.class).putExtra(SetupActivity.EXTRA_TITLE, e.key));
+    }
+
+    /**
+     * Every way into the setup: when the driver check found the GPU's driver can't run the game, the player hears it
+     * first and may import a driver, or set the game up anyway (the game's own check at start stays the authority).
+     * Not while a setup runs (its screen shows that one).
+     */
+    private void openSetup(Intent setup) {
+        VulkanCheck.Result r = vk;
+        if (r == null || r.state != VulkanCheck.State.NOT_USABLE || SetupStatus.read(this).alive()) {
+            startActivity(setup);
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("GPU driver")
+            .setMessage(r.describe().replace("\n", " ") + "\n\nThe game can be set up anyway, but it won't start until a driver "
+                        + "that supports Vulkan 1.3 is imported (Y, or GPU driver on this screen).")
+            .setPositiveButton("Import a driver", (d, w) -> onDriver())
+            .setNegativeButton("Set up anyway", (d, w) -> startActivity(setup))
+            .setNeutralButton("Cancel", null)
+            .show();
+    }
+
+    /** Whether the game's process runs (the driver setting is its to write then: GpuDrivers.choose). */
+    private boolean gameRunning() {
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        java.util.List<android.app.ActivityManager.RunningAppProcessInfo> ps = am != null ? am.getRunningAppProcesses() : null;
+        if (ps != null) for (android.app.ActivityManager.RunningAppProcessInfo pi : ps)
+            if ((getPackageName() + ":game").equals(pi.processName)) return true;
+        return false;
+    }
+
+    @Override
+    public void onDriver() {
+        if (importing) return;
+        if (gameRunning()) {
+            picker.setMessage("Close the game first:\nits driver is chosen when it starts (or use its sidebar).");
+            return;
+        }
+        try {
+            startActivityForResult(GpuDrivers.zipPicker(), PICK_DRIVER);
+        } catch (android.content.ActivityNotFoundException ex) {
+            picker.setMessage("No file picker on this device.");
+        }
+    }
+
+    // A driver package chosen (onDriver): imported, checked, and chosen for the next start when it can run the game.
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != PICK_DRIVER) { super.onActivityResult(requestCode, resultCode, data); return; }
+        android.net.Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
+        if (uri == null) return;
+        importing = true;
+        picker.setBusy(true);
+        picker.setMessage("Importing the driver…");
+        new Thread(() -> {
+            GpuDrivers.Result r = GpuDrivers.importZip(this, uri);
+            String msg;
+            if (!r.ok) msg = r.message;
+            else {
+                VulkanCheck.Result c = VulkanCheck.probe(this, r.id);
+                if (c.state == VulkanCheck.State.NOT_USABLE)
+                    msg = r.name + " was imported, but it can't run the game\n(" + c.gpu + ", Vulkan " + c.at + "). The driver in use stays chosen.";
+                else if (gameRunning() || !GpuDrivers.choose(this, r.id))
+                    msg = r.name + " was imported.\nChoose it in the game's sidebar (GPU DRIVER).";
+                else
+                    msg = r.name + " was imported and is chosen for the next start."
+                          + (c.state == VulkanCheck.State.UNKNOWN ? "\n(It couldn't be checked here: if it fails, the game uses the system driver.)" : "");
+            }
+            VulkanCheck.forget(this);
+            VulkanCheck.Result now = VulkanCheck.forGame(this);
+            vk = now;
+            String text = now.state == VulkanCheck.State.NOT_USABLE ? msg + "\n" + now.describe() : msg;
+            runOnUiThread(() -> {
+                importing = false;
+                if (isDestroyed()) return;
+                picker.setBusy(false);
+                picker.setMessage(text);
+            });
+        }, "lgpe-driverimport").start();
     }
 
     @Override
@@ -183,8 +279,8 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         if (st == GameFolders.State.MISSING) { onSetup(e); return; }
         if (st == GameFolders.State.NEEDS_BUILD || !GameFolders.upToDate(this, game)) {
             // (a new version of the app: the game code may need building again, the shader cache filling)
-            startActivity(new Intent(this, SetupActivity.class).putExtra(SetupActivity.EXTRA_TITLE, e.key)
-                              .putExtra(SetupActivity.EXTRA_UPDATE, true));
+            openSetup(new Intent(this, SetupActivity.class).putExtra(SetupActivity.EXTRA_TITLE, e.key)
+                          .putExtra(SetupActivity.EXTRA_UPDATE, true));
             return;
         }
         picker.setBusy(true);

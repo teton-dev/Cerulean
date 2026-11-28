@@ -89,7 +89,12 @@ target_include_directories(lgpe_hactool PRIVATE "${hactool}/mbedtls/include")
 target_compile_definitions(lgpe_hactool PRIVATE _BSD_SOURCE _POSIX_SOURCE _POSIX_C_SOURCE=200112L _DEFAULT_SOURCE
     _FILE_OFFSET_BITS=64)
 target_compile_options(lgpe_hactool PRIVATE -std=gnu11 -O2 -w)
-foreach(program lgpe_python lgpe_hactool)
+# The check of the Vulkan driver before a game is set up (android VulkanCheck.java): the game's own rule
+# (runtime/nvn/vulkan/vkcheck.c) in a process of its own, so a driver that crashes while asked takes only this one.
+add_executable(lgpe_vkprobe "${CMAKE_CURRENT_LIST_DIR}/native/vkprobe.c" "${rt}/nvn/vulkan/vkcheck.c")
+target_include_directories(lgpe_vkprobe PRIVATE "${rt}/nvn/vulkan")
+target_link_libraries(lgpe_vkprobe PRIVATE volk adrenotools dl)
+foreach(program lgpe_python lgpe_hactool lgpe_vkprobe)
     string(REPLACE "_" "-" name "lib${program}")
     set_target_properties(${program} PROPERTIES OUTPUT_NAME "${name}" SUFFIX ".so"
         RUNTIME_OUTPUT_DIRECTORY "${LGPE_NATIVE_OUTPUT}/${ANDROID_ABI}")

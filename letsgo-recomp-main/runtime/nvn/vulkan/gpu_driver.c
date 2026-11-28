@@ -15,7 +15,6 @@
 //  - Crash guard: gpu_drivers/.booting names the custom driver while a start on it is under way (removed after the
 //    first frames: gpu_driver_booted). Found at the next start, the setting goes back to the system driver.
 #ifdef LGPE_VOLK
-#include <dirent.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,12 +22,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <adrenotools/driver.h>
-
 #include "../../paths.h"
 #include "../../rt.h"
 #include "../../settings.h"
 #include "vk.h"
+#include "vkcheck.h"
 
 static char active[128];  // "" = system
 static char marker[1100];
@@ -38,40 +36,6 @@ const char *gpu_driver_active(void) { return active; }
 
 void gpu_driver_booted(void) {
     if (marker[0]) unlink(marker), marker[0] = 0;
-}
-
-// "libraryName" from meta.json, else the first .so in the folder
-static bool driver_library(const char *dir, char *out, size_t cap) {
-    char p[1200];
-    snprintf(p, sizeof p, "%s/meta.json", dir);
-    FILE *f = fopen(p, "r");
-    if (f) {
-        char js[8192];
-        size_t n = fread(js, 1, sizeof js - 1, f);
-        fclose(f);
-        js[n] = 0;
-        const char *k = strstr(js, "\"libraryName\"");
-        const char *c = k ? strchr(k + 13, ':') : NULL;
-        const char *q = c ? strchr(c, '"') : NULL;
-        const char *e = q ? strchr(q + 1, '"') : NULL;
-        if (e && e > q + 1 && (size_t)(e - q - 1) < cap && !memchr(q + 1, '/', (size_t)(e - q - 1))) {
-            memcpy(out, q + 1, (size_t)(e - q - 1));
-            out[e - q - 1] = 0;
-            return true;
-        }
-    }
-    DIR *d = opendir(dir);
-    struct dirent *e;
-    while (d && (e = readdir(d))) {
-        size_t l = strlen(e->d_name);
-        if (l > 3 && !strcmp(e->d_name + l - 3, ".so") && l < cap) {
-            memcpy(out, e->d_name, l + 1);
-            closedir(d);
-            return true;
-        }
-    }
-    if (d) closedir(d);
-    return false;
 }
 
 static PFN_vkGetInstanceProcAddr open_custom(const char *name) {
@@ -84,7 +48,7 @@ static PFN_vkGetInstanceProcAddr open_custom(const char *name) {
         char *s = strrchr(hooks, '/');
         if (s) s[1] = 0;
     }
-    if (!driver_library(dir, lib, sizeof lib)) {
+    if (!vkcheck_driver_library(dir, lib, sizeof lib)) {
         LOG("[gpu] driver %s: not installed (no .so in %s)\n", name, dir);
         return NULL;
     }
@@ -92,8 +56,7 @@ static PFN_vkGetInstanceProcAddr open_custom(const char *name) {
         LOG("[gpu] driver %s: the native libraries are not extracted (%s)\n", name, hooks);
         return NULL;
     }
-    void *h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, NULL, hooks, dir, lib, NULL, NULL);
-    PFN_vkGetInstanceProcAddr gipa = h ? (PFN_vkGetInstanceProcAddr)dlsym(h, "vkGetInstanceProcAddr") : NULL;
+    PFN_vkGetInstanceProcAddr gipa = vkcheck_open_custom(dir, hooks, lib, sizeof lib);
     if (!gipa) {
         const char *err = dlerror();
         LOG("[gpu] driver %s: libadrenotools could not open %s%s (%s)\n", name, dir, lib, err ? err : "no handle");

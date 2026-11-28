@@ -73,13 +73,8 @@ public final class GameActivity extends SDLActivity {
     private void pickMod() { pickZip(PICK_MOD); }
 
     private void pickZip(int code) {
-        android.content.Intent pick = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
-        pick.addCategory(android.content.Intent.CATEGORY_OPENABLE);
-        pick.setType("*/*");
-        pick.putExtra(android.content.Intent.EXTRA_MIME_TYPES,
-                      new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"});
         try {
-            startActivityForResult(pick, code);
+            startActivityForResult(GpuDrivers.zipPicker(), code);
         } catch (android.content.ActivityNotFoundException e) {
             if (sidebar != null && code == PICK_DRIVER) {
                 GpuDrivers.Result r = new GpuDrivers.Result();

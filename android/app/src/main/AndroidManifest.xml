@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:glEsVersion="0x00030000" android:required="false" />
-    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00403000"
+    <!-- Vulkan 1.1 at least: 1.3, or 1.1 / 1.2 with the extensions that stand in for it (runtime/nvn/vulkan/device.c
+         compat_ext); a driver without them gets a message there, with the way to import another -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000"
                   android:required="true" />
     <!-- local wireless play over Wi-Fi (runtime/services/sockets.c, ldn.c), and the update check (Updater) -->
     <uses-permission android:name="android.permission.INTERNET" />

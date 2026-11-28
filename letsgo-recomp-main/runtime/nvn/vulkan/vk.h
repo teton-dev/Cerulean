@@ -40,6 +40,12 @@ typedef struct {
     VkSemaphore timeline;      // value = last completed submission number
     VkCommandPool pool;        // render thread only
     bool custom_border, divisor, host_import;
+    // The Vulkan version the device is driven at: 1.3, or on Android 1.1 / 1.2 with the extensions that stand in for
+    // 1.3 (device.c compat_*). VMA, Dear ImGui and the SPIR-V target follow it. mirror_clamp: samplers may use
+    // MIRROR_CLAMP_TO_EDGE (core in 1.2; below that only with VK_KHR_sampler_mirror_clamp_to_edge); fmt_list: images may
+    // carry a VkImageFormatListCreateInfo (core in 1.2; below that only with VK_KHR_image_format_list).
+    uint32_t api;
+    bool mirror_clamp, fmt_list;
     // window
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;

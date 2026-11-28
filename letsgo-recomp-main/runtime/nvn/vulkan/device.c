@@ -21,6 +21,7 @@
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "vk.h"
+#include "vkcheck.h"
 #include "fsr3.h"
 #include "../output_scale.h"
 #include "../renderer.h"
@@ -45,8 +46,19 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
 static bool vk_soft;
 #define VK_SOFT_FAIL(...) do { if (vk_soft) { LOG("[gpu] custom driver: " __VA_ARGS__); return false; } FATAL(__VA_ARGS__); } while (0)
 
+// The highest Vulkan version asked for, and whether every driver counts as too old (vkcheck.h: debug.lgpe.vkapi, read
+// at each launch; the message the player gets then: too_old_message).
+static uint32_t g_api_cap = VK_API_VERSION_1_3;
+static bool g_force_old;
+static void read_api_switch(void) {
+    vkcheck_switch(&g_api_cap, &g_force_old);
+    if (g_api_cap != VK_API_VERSION_1_3 || g_force_old)
+        LOG("[vk] debug.lgpe.vkapi: up to Vulkan 1.%u%s\n", VK_API_VERSION_MINOR(g_api_cap), g_force_old ? ", every driver too old" : "");
+}
+
 // LARECOMP_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
 static bool create_instance(void) {
+    read_api_switch();
     Uint32 n_sdl = 0;
     const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
     const char *ext[16];
@@ -56,7 +68,7 @@ static bool create_instance(void) {
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "LARecomp",
-                             .pEngineName = "LARecomp", .apiVersion = VK_API_VERSION_1_3};
+                             .pEngineName = "LARecomp", .apiVersion = g_api_cap};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
                                .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext,
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers};
@@ -93,26 +105,105 @@ static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
     return false;
 }
 
-// Discrete GPU first (LARECOMP_GPU=<index> picks one), needs Vulkan 1.3 and a queue that can present.
+// ---- Vulkan 1.1 / 1.2 drivers (Android). The renderer uses dynamic rendering, synchronization2, timeline semaphores
+// and extended dynamic state (1 and 2) throughout; a driver below 1.3 that has them as extensions (vkcheck.c) is
+// driven at its own version, with their feature structs (create_device) and the KHR / EXT entry points in the core
+// ones' place (compat_alias). Desktop builds call the core prototypes directly and keep needing 1.3.
+#ifdef LGPE_VOLK
+// The core entry points the renderer calls, from the extensions' (volk loads a core one only from a driver of its
+// version: NULL here). False: one the driver doesn't give.
+static bool compat_alias(void) {
+#define ALIAS(core, ext) do { core = ext; if (!core) { LOG("[vk] the driver has no %s\n", #ext); return false; } } while (0)
+    ALIAS(vkCmdBeginRendering, vkCmdBeginRenderingKHR);
+    ALIAS(vkCmdEndRendering, vkCmdEndRenderingKHR);
+    ALIAS(vkCmdPipelineBarrier2, vkCmdPipelineBarrier2KHR);
+    ALIAS(vkQueueSubmit2, vkQueueSubmit2KHR);
+    ALIAS(vkCmdWriteTimestamp2, vkCmdWriteTimestamp2KHR);
+    if (g_vk.api < VK_API_VERSION_1_2) {
+        ALIAS(vkWaitSemaphores, vkWaitSemaphoresKHR);
+        ALIAS(vkSignalSemaphore, vkSignalSemaphoreKHR);
+        ALIAS(vkGetSemaphoreCounterValue, vkGetSemaphoreCounterValueKHR);
+    }
+    ALIAS(vkCmdSetCullMode, vkCmdSetCullModeEXT);
+    ALIAS(vkCmdSetFrontFace, vkCmdSetFrontFaceEXT);
+    ALIAS(vkCmdSetPrimitiveTopology, vkCmdSetPrimitiveTopologyEXT);
+    ALIAS(vkCmdSetDepthTestEnable, vkCmdSetDepthTestEnableEXT);
+    ALIAS(vkCmdSetDepthWriteEnable, vkCmdSetDepthWriteEnableEXT);
+    ALIAS(vkCmdSetDepthCompareOp, vkCmdSetDepthCompareOpEXT);
+    ALIAS(vkCmdSetStencilTestEnable, vkCmdSetStencilTestEnableEXT);
+    ALIAS(vkCmdSetStencilOp, vkCmdSetStencilOpEXT);
+    ALIAS(vkCmdSetDepthBiasEnable, vkCmdSetDepthBiasEnableEXT);
+    ALIAS(vkCmdSetPrimitiveRestartEnable, vkCmdSetPrimitiveRestartEnableEXT);
+#undef ALIAS
+    return true;
+}
+#endif
+
+// Why no device could be used (pick_device), for too_old_message: the GPU, its version and what it lacks.
+static char g_no_device[600], g_old_gpu[256];
+static uint32_t g_old_api;  // (0: the driver reported no GPU)
+static bool g_no_device_set;
+
+// Discrete GPU first (LARECOMP_GPU=<index> picks one), and 1.3 over 1.1 / 1.2 with the extensions; a queue that can
+// present.
 static bool pick_device(void) {
+    g_no_device_set = false, g_old_api = 0;  // (this driver's, not the one tried before)
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.inst, &n, NULL);
-    if (!n) VK_SOFT_FAIL("no Vulkan device\n");
+    if (!n) {
+        snprintf(g_no_device, sizeof g_no_device, "The driver reports no GPU.");
+        g_no_device_set = true;
+        if (vk_soft) LOG("[gpu] custom driver: no Vulkan device\n");
+        return false;
+    }
     VkPhysicalDevice *pd = calloc(n, sizeof *pd);
     vkEnumeratePhysicalDevices(g_vk.inst, &n, pd);
+    uint32_t inst_api = VK_API_VERSION_1_0;
+#ifdef LGPE_VOLK
+    if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&inst_api);  // (NULL: a 1.0 loader)
+#else
+    vkEnumerateInstanceVersion(&inst_api);
+#endif
     int want = getenv("LARECOMP_GPU") ? atoi(getenv("LARECOMP_GPU")) : -1, best = -1, best_score = -1;
+    uint32_t best_api = 0;
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
         vkGetPhysicalDeviceProperties(pd[i], &p);
         LOG("[vk] gpu %u: %s (api %u.%u.%u)\n", i, p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
             VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion));
-        if (p.apiVersion < VK_API_VERSION_1_3) continue;
+        VkCheck ck;
+        vkcheck_device(pd[i], &p, inst_api, g_api_cap, g_force_old, &ck);
+        uint32_t api = ck.api;
+        bool usable = ck.usable;
+        const char *miss = ck.missing;
+        if (api < VK_API_VERSION_1_3)
+            LOG("[vk] gpu %u: Vulkan %u.%u%s%s\n", i, VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api),
+                usable ? ": has the extensions that stand in for 1.3" : ": lacks ", miss);
+        if (!usable) {
+            if (!g_no_device_set) snprintf(g_old_gpu, sizeof g_old_gpu, "%s", p.deviceName), g_old_api = p.apiVersion;
+            if (!g_no_device_set)
+                snprintf(g_no_device, sizeof g_no_device, "%s: Vulkan %u.%u.%u%s%s", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
+                         VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), miss[0] ? "\nMissing: " : "", miss);
+            g_no_device_set = true;
+            continue;
+        }
         int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
+        if (api >= VK_API_VERSION_1_3) score += 10;
         if ((int)i == want) score = 100;
-        if (score > best_score) { best_score = score; best = (int)i; }
+        if (score > best_score) { best_score = score; best = (int)i; best_api = api; }
     }
-    if (best < 0) { free(pd); VK_SOFT_FAIL("no Vulkan 1.3 device\n"); }
+    if (best < 0) {
+        free(pd);
+        LOG("[vk] no usable Vulkan device: %s\n", g_no_device);
+#ifdef LGPE_VOLK
+        return false;  // (ui_window_init: the next driver, or too_old_message)
+#else
+        FATAL("no Vulkan 1.3 device\n");
+#endif
+    }
+    g_no_device_set = false;
     g_vk.phys = pd[best];
+    g_vk.api = best_api;
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
     uint32_t nq = 0;
@@ -127,7 +218,8 @@ static bool pick_device(void) {
     }
     free(qp);
     if (g_vk.qfam == UINT32_MAX) VK_SOFT_FAIL("no graphics+present queue\n");
-    LOG("[vk] using %s\n", g_vk.props.deviceName);
+    LOG("[vk] using %s at Vulkan %u.%u%s\n", g_vk.props.deviceName, VK_API_VERSION_MAJOR(g_vk.api), VK_API_VERSION_MINOR(g_vk.api),
+        g_vk.api < VK_API_VERSION_1_3 ? " (1.3's features from extensions)" : "");
     // which driver this is, by its own account (a custom driver's package name can say anything)
     VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp};
@@ -198,9 +290,10 @@ static bool create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[12];
+    const char *ext[24];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    g_vk.mirror_clamp = g_vk.fmt_list = true;  // (1.2 and up; below, with their extensions)
     // LARECOMP_PRESENT_LOG=<file>: when each window image reached the screen (present_log_*: VK_KHR_present_wait)
     g_present_log = getenv("LARECOMP_PRESENT_LOG") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                     has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
@@ -224,6 +317,19 @@ static bool create_device(void) {
     g_disp_timing = has_ext(ep, ne, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
     if (g_disp_timing) ext[n_ext++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
     LOG("[vk] VK_GOOGLE_display_timing: %s\n", g_disp_timing ? "yes" : "no");
+#endif
+#ifdef LGPE_VOLK
+    bool mirror_ext = false;
+    if (g_vk.api < VK_API_VERSION_1_3) {  // (pick_device saw them all)
+        for (size_t i = 0; i < vkcheck_n_ext; i++) ext[n_ext++] = vkcheck_ext[i];
+        if (g_vk.api < VK_API_VERSION_1_2) {
+            for (size_t i = 0; i < vkcheck_n_ext_11; i++) ext[n_ext++] = vkcheck_ext_11[i];
+            g_vk.fmt_list = has_ext(ep, ne, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+            if (g_vk.fmt_list) ext[n_ext++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME;
+            mirror_ext = has_ext(ep, ne, VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
+            if (mirror_ext) ext[n_ext++] = VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME;
+        }
+    }
 #endif
     free(ep);
 
@@ -259,16 +365,58 @@ static bool create_device(void) {
     VkPhysicalDevicePresentIdFeaturesKHR pid = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
                                                 .presentId = VK_TRUE, .pNext = &pw};
     if (g_present_log) f.pNext = &pid;
+#ifdef LGPE_VOLK
+    // Below 1.3 the extensions' own feature structs (the VulkanNNFeatures ones exist only from their version on): 1.2
+    // keeps its 1.1 / 1.2 structs and adds the 1.3 ones' extensions; 1.1 has every one from an extension.
+    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT eds2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT, .extendedDynamicState2 = VK_TRUE,
+        .pNext = g_vk.custom_border ? (void *)&cbc : g_vk.divisor ? (void *)&div : NULL};
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, .extendedDynamicState = VK_TRUE, .pNext = &eds2};
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR drf = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR, .dynamicRendering = VK_TRUE, .pNext = &eds};
+    VkPhysicalDeviceSynchronization2FeaturesKHR s2f = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, .synchronization2 = VK_TRUE, .pNext = &drf};
+    VkPhysicalDeviceTimelineSemaphoreFeaturesKHR tlf = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR, .timelineSemaphore = VK_TRUE, .pNext = &s2f};
+    VkPhysicalDevice16BitStorageFeatures s16 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, .storageBuffer16BitAccess = VK_TRUE, .pNext = &tlf};
+    if (g_vk.api < VK_API_VERSION_1_3) {
+        if (g_vk.api >= VK_API_VERSION_1_2) f12.pNext = &s2f, f.pNext = &f11;
+        else f.pNext = &s16;
+        g_fault_ext = g_pipe_exec_stats = g_present_log = false;  // (their structs are not in this chain)
+    }
+#endif
 #ifdef __ANDROID__
     // Mobile drivers expose fewer optional features than the desktop baseline.
     // Keep the same query chain, then request only the features the driver reports.
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &f);
     memset(&f.features, 0, sizeof f.features);
-    if (!f13.dynamicRendering || !f13.synchronization2 || !f12.timelineSemaphore)
-        VK_SOFT_FAIL("Vulkan driver lacks dynamic rendering, synchronization2, or timeline semaphores\n");
-    LOG("[vk] optional features: int8=%u storage8=%u storage16=%u scalar layout=%u demote=%u terminate=%u\n",
-        f12.shaderInt8, f12.storageBuffer8BitAccess, f11.storageBuffer16BitAccess,
-        f12.scalarBlockLayout, f13.shaderDemoteToHelperInvocation, f13.shaderTerminateInvocation);
+    bool dr_ok = f13.dynamicRendering, s2_ok = f13.synchronization2, tl_ok = f12.timelineSemaphore, eds_ok = true;
+    g_vk.mirror_clamp = f12.samplerMirrorClampToEdge;
+    if (g_vk.api < VK_API_VERSION_1_3) {
+        dr_ok = drf.dynamicRendering, s2_ok = s2f.synchronization2, eds_ok = eds.extendedDynamicState && eds2.extendedDynamicState2;
+        if (g_vk.api < VK_API_VERSION_1_2) tl_ok = tlf.timelineSemaphore, g_vk.mirror_clamp = mirror_ext;
+        eds2.extendedDynamicState2LogicOp = eds2.extendedDynamicState2PatchControlPoints = VK_FALSE;  // (not used)
+        LOG("[vk] Vulkan %u.%u: dynamic rendering %u, synchronization2 %u, timeline semaphores %u, extended dynamic state %u / %u; "
+            "mirror clamp %u, format lists %u, 16-bit storage %u\n", VK_API_VERSION_MAJOR(g_vk.api), VK_API_VERSION_MINOR(g_vk.api),
+            dr_ok, s2_ok, tl_ok, eds.extendedDynamicState, eds2.extendedDynamicState2, g_vk.mirror_clamp, g_vk.fmt_list,
+            g_vk.api < VK_API_VERSION_1_2 ? s16.storageBuffer16BitAccess : f11.storageBuffer16BitAccess);
+    } else {
+        LOG("[vk] optional features: int8=%u storage8=%u storage16=%u scalar layout=%u demote=%u terminate=%u\n",
+            f12.shaderInt8, f12.storageBuffer8BitAccess, f11.storageBuffer16BitAccess,
+            f12.scalarBlockLayout, f13.shaderDemoteToHelperInvocation, f13.shaderTerminateInvocation);
+    }
+    if (!dr_ok || !s2_ok || !tl_ok || !eds_ok) {
+        snprintf(g_no_device, sizeof g_no_device, "%s: Vulkan %u.%u.%u\nMissing features: %s%s%s%s", g_vk.props.deviceName,
+                 VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion),
+                 VK_API_VERSION_PATCH(g_vk.props.apiVersion), dr_ok ? "" : "dynamic rendering ", s2_ok ? "" : "synchronization2 ",
+                 tl_ok ? "" : "timeline semaphores ", eds_ok ? "" : "extended dynamic state");
+        g_no_device_set = true;
+        snprintf(g_old_gpu, sizeof g_old_gpu, "%s", g_vk.props.deviceName), g_old_api = g_vk.props.apiVersion;
+        LOG("[vk] the driver can't be used: %s\n", g_no_device);
+        return false;  // (ui_window_init: the next driver, or too_old_message)
+    }
     g_vk.divisor = g_vk.divisor && div.vertexAttributeInstanceRateDivisor;
     g_vk.custom_border = g_vk.custom_border && cbc.customBorderColors && cbc.customBorderColorWithoutFormat;
     g_fault_ext = g_fault_ext && ff.deviceFault;
@@ -312,6 +460,15 @@ static bool create_device(void) {
     if (dr != VK_SUCCESS) { g_vk.dev = VK_NULL_HANDLE; VK_SOFT_FAIL("vkCreateDevice failed: %d\n", dr); }
 #ifdef LGPE_VOLK
     volkLoadDevice(g_vk.dev);  // direct device calls, without the loader's dispatch
+    if (g_vk.api < VK_API_VERSION_1_3 && !compat_alias()) {
+        vkDestroyDevice(g_vk.dev, NULL), g_vk.dev = VK_NULL_HANDLE;
+        snprintf(g_no_device, sizeof g_no_device, "%s: Vulkan %u.%u.%u\nThe driver lists the extensions without their functions.",
+                 g_vk.props.deviceName, VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion),
+                 VK_API_VERSION_PATCH(g_vk.props.apiVersion));
+        g_no_device_set = true;
+        snprintf(g_old_gpu, sizeof g_old_gpu, "%s", g_vk.props.deviceName), g_old_api = g_vk.props.apiVersion;
+        return false;
+    }
 #endif
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
     present_q = g_vk.queue;
@@ -326,7 +483,7 @@ static bool create_device(void) {
 #endif
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
-                                 .vulkanApiVersion = VK_API_VERSION_1_3};
+                                 .vulkanApiVersion = g_vk.api};
 #ifdef LGPE_VOLK
     VmaVulkanFunctions vf = {.vkGetInstanceProcAddr = vkGetInstanceProcAddr, .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
     ai.pVulkanFunctions = &vf;  // (vma.cpp: no prototypes; VMA fetches the rest through these)
@@ -1704,6 +1861,44 @@ static void quick_exit_handler(void) {
 #endif
 }
 
+#ifdef LGPE_VOLK
+// The system driver can't run the game (pick_device / create_device said why: g_no_device), and a custom one, if
+// chosen, couldn't either: said in a dialog instead of a crash. The window stays, so the sidebar (Back) can import a
+// driver; GameActivity restarts the game with it. Never returns (the process ends when the activity does).
+static void too_old_message(const char *custom_failed) {
+    char text[1500];
+    int n;
+    if (g_old_api >= VK_API_VERSION_1_3)  // (a 1.3 driver without one of the features)
+        n = snprintf(text, sizeof text, "Your GPU's driver (%s, Vulkan %u.%u) lacks features the game needs.\n\n"
+                     "Another driver made for your GPU that supports Vulkan 1.3 can be imported: press Back to open the "
+                     "sidebar, then GPU DRIVER > Import a driver"
+                     " (or Y on the game picker).",
+                     g_old_gpu, VK_API_VERSION_MAJOR(g_old_api), VK_API_VERSION_MINOR(g_old_api));
+    else if (g_old_api)
+        n = snprintf(text, sizeof text, "Your GPU's driver only supports Vulkan %u.%u (%s).\n\n"
+                     "The game needs a driver that supports Vulkan 1.3. Another driver made for your GPU that supports "
+                     "Vulkan 1.3 can be imported: press Back to open the sidebar, then GPU DRIVER > Import a driver"
+                     " (or Y on the game picker).",
+                     VK_API_VERSION_MAJOR(g_old_api), VK_API_VERSION_MINOR(g_old_api), g_old_gpu);
+    else
+        n = snprintf(text, sizeof text, "The GPU's driver reports no GPU the game can use.\n\n"
+                     "Another driver made for your GPU that supports Vulkan 1.3 can be imported: press Back to open the "
+                     "sidebar, then GPU DRIVER > Import a driver"
+                     " (or Y on the game picker).");
+    if (custom_failed[0] && n > 0 && (size_t)n < sizeof text)
+        n += snprintf(text + n, sizeof text - n, "\n\nThe chosen driver (%s) didn't work either.", custom_failed);
+    if (n > 0 && (size_t)n < sizeof text) snprintf(text + n, sizeof text - n, "\n\nDetails: %s", g_no_device);
+    LOG("[gpu] no driver can run the game, told the player: %s\n", text);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, RT_APP_NAME, text, window);
+    for (;;) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_TERMINATING) exit(0);
+        SDL_Delay(50);
+    }
+}
+#endif
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -1724,6 +1919,7 @@ void ui_window_init(void) {
     // the Fullscreen setting applies from the start screen on (not only once the game runs); test windows stay windows
     if (g_settings.fullscreen && !getenv("LARECOMP_WINDOW") && !getenv("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
 #ifdef LGPE_VOLK
+    char custom_failed[128] = "";
     for (int attempt = 0;; attempt++) {
         PFN_vkGetInstanceProcAddr gipa = gpu_driver_open(attempt > 0);
         if (!gipa) FATAL("no usable Vulkan driver\n");
@@ -1740,6 +1936,8 @@ void ui_window_init(void) {
         }
         if (ok) ok = pick_device() && create_device();
         if (ok) break;
+        if (!vk_soft) too_old_message(custom_failed);  // (the system driver: other failures stopped above)
+        snprintf(custom_failed, sizeof custom_failed, "%s", gpu_driver_active());
         LOG("[gpu] custom driver %s failed: falling back to the system driver\n", gpu_driver_active());
         if (g_vk.dev) vkDestroyDevice(g_vk.dev, NULL);
         if (g_vk.surface) vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL);
