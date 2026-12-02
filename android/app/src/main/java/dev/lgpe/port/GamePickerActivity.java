@@ -135,8 +135,11 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         }
         picker.setBusy(importing);
         if (games == null) {
-            picker.setMessage("The storage with your games isn't available. Insert the SD card, or choose another storage "
-                              + "location (X, then Storage).");
+            picker.setMessage(GameFolders.needsAllFilesAccess(this)
+                              ? "Cerulean needs All files access to use your folder. Allow it, or choose another storage "
+                                + "location (X, then Storage)."
+                              : "The storage with your games isn't available. Insert the SD card, or choose another storage "
+                                + "location (X, then Storage).");
             storageMessage = true;
         } else if (storageMessage) {
             picker.setMessage(null);

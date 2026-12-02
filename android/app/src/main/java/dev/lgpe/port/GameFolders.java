@@ -1,10 +1,12 @@
 package dev.lgpe.port;
 
 import android.content.Context;
+import android.net.Uri;
 import android.os.Environment;
 import android.os.StatFs;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
+import android.provider.DocumentsContract;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -25,9 +27,14 @@ import java.util.List;
  * The games, in the games root the player chose: <root>/<pikachu|eevee>, each with exefs/, romfs.bin, lasgame.so and
  * lasgame.so.id (the game code, built for one game library id: BuildConfig.GAMELIB_ID). The root is the app's external
  * storage on the device (getExternalFilesDir/games) unless the player chose another volume, such as an SD card
- * (getExternalFilesDirs/games): files/game_storage holds its path, and a missing or empty file means the device's.
- * A chosen root that is not there (the card is out, or was formatted and so has a new volume id) is never replaced by
- * the device's in silence: gamesDir() returns null.
+ * (getExternalFilesDirs/games), or a folder of their own (the custom root, which needs All files access): files/
+ * game_storage holds its path, and a missing or empty file means the device's. A chosen root that is not there (the
+ * card is out, a card that was formatted and so has a new volume id, the folder gone or the permission revoked) is
+ * never replaced by the device's in silence: gamesDir() returns null.
+ *
+ * The custom root is the folder itself (<root>/<title>, <root>/.setup, <root>/.old-<title>) and holds the player's
+ * other files too, so deleteTree() only takes those three kinds of folder there, never the root. Unlike the app's own
+ * folders it stays when the app is uninstalled.
  *
  * A setup (SetupService) builds a game in <root>/.setup and only then puts it in place: the installed folder is
  * renamed to .old-<title>, the new one takes its name, and what the player kept in the old folder that the setup does
@@ -49,18 +56,20 @@ final class GameFolders {
 
     enum State { MISSING, NEEDS_BUILD, READY }
 
-    /** A place the games can live: a volume's app folder (its games root is "games" under it). */
+    /** A place the games can live: a volume's app folder (its games root is "games" under it), or the custom folder. */
     static final class Candidate {
         final String label;
         final File games;
         final long freeBytes;
         final boolean removable;
+        final boolean custom;
 
-        private Candidate(String label, File games, long freeBytes, boolean removable) {
+        private Candidate(String label, File games, long freeBytes, boolean removable, boolean custom) {
             this.label = label;
             this.games = games;
             this.freeBytes = freeBytes;
             this.removable = removable;
+            this.custom = custom;
         }
     }
 
@@ -68,7 +77,8 @@ final class GameFolders {
 
     /**
      * The chosen games root (files/game_storage, read on every call), or null when that storage is unavailable: the
-     * volume isn't mounted, or the stored path is not one of the places on offer any more.
+     * volume isn't mounted, the stored path is not one of the places on offer any more, or it is the custom folder
+     * and that is gone or All files access was taken back (needsAllFilesAccess() tells that case).
      */
     static File gamesDir(Context c) {
         File f = new File(c.getFilesDir(), STORAGE_FILE);
@@ -94,12 +104,65 @@ final class GameFolders {
         return null;
     }
 
-    /** The player's own folder as the games root, or null (none is supported yet). */
+    /** The player's own folder as the games root: the stored path when it is a usable folder, else null. */
     static File customRoot(Context c) {
-        return null;
+        File stored = readRoot(c, STORAGE_FILE);
+        return stored != null && usableCustom(c, stored) ? stored : null;
     }
 
-    /** The mounted volumes the games can live on: the device's own storage and any SD card. */
+    /** Whether a folder can be the custom root: All files access, an existing folder, not the app's own places. */
+    private static boolean usableCustom(Context c, File dir) {
+        if (dir == null || !Environment.isExternalStorageManager() || !dir.isDirectory()) return false;
+        for (File d : c.getExternalFilesDirs(null)) if (d != null && new File(d, "games").equals(dir)) return false;
+        return !insideAppFolder(c, dir);
+    }
+
+    /** Whether a folder is in the app's own Android/data or Android/obb folder (the system keeps those private). */
+    private static boolean insideAppFolder(Context c, File dir) {
+        try {
+            String path = dir.getCanonicalPath() + File.separator;
+            List<File> own = new ArrayList<>();
+            for (File d : c.getExternalFilesDirs(null)) if (d != null) own.add(d.getParentFile());
+            for (File d : c.getObbDirs()) if (d != null) own.add(d);
+            for (File d : own) if (d != null && path.startsWith(d.getCanonicalPath() + File.separator)) return true;
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    /** Whether the stored games root is a folder of the player's whose use is stopped by the missing All files access. */
+    static boolean needsAllFilesAccess(Context c) {
+        File stored = readRoot(c, STORAGE_FILE);
+        if (stored == null || Environment.isExternalStorageManager()) return false;
+        for (File d : c.getExternalFilesDirs(null)) if (d != null && new File(d, "games").equals(stored)) return false;
+        return true;
+    }
+
+    /**
+     * The folder a document-tree pick (ACTION_OPEN_DOCUMENT_TREE) stands for, as a canonical path: the tree's document
+     * id is "primary:path" or "<volume uuid>:path". Throws with the reason shown to the player when it can't be used.
+     */
+    static File pickedFolder(Context c, Uri tree) throws IOException {
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        int colon = id.indexOf(':');
+        String volume = colon < 0 ? id : id.substring(0, colon), path = colon < 0 ? "" : id.substring(colon + 1);
+        File base = null;
+        if ("primary".equals(volume)) base = Environment.getExternalStorageDirectory();
+        else {
+            StorageManager sm = c.getSystemService(StorageManager.class);
+            if (sm != null) for (StorageVolume v : sm.getStorageVolumes())
+                if (v.getUuid() != null && v.getUuid().equalsIgnoreCase(volume)) base = v.getDirectory();
+        }
+        if (base == null) throw new IOException("That folder is on a storage the app can't reach by path.");
+        File dir = (path.isEmpty() ? base : new File(base, path)).getCanonicalFile();
+        if (!dir.isDirectory()) throw new IOException("That folder isn't there.");
+        if (insideAppFolder(c, dir)) throw new IOException("Choose a folder outside the app's own Android folders.");
+        if (!usableCustom(c, dir)) throw new IOException("That folder can't be used. Choose another.");
+        return dir;
+    }
+
+    /** The places the games can live: the mounted volumes (the device's own storage, any SD card) and the custom folder. */
     static List<Candidate> candidates(Context c) {
         List<Candidate> list = new ArrayList<>();
         StorageManager sm = c.getSystemService(StorageManager.class);
@@ -116,9 +179,24 @@ final class GameFolders {
             StorageVolume v = sm != null ? sm.getStorageVolume(dir) : null;
             String d = v != null ? v.getDescription(c) : null;
             list.add(new Candidate(d != null && !d.isEmpty() ? d : removable ? "SD card" : "Internal storage",
-                                   new File(dir, "games"), free, removable));
+                                   new File(dir, "games"), free, removable, false));
+        }
+        File custom = customRoot(c);
+        if (custom != null) {
+            try {
+                list.add(new Candidate(custom.getPath(), custom, new StatFs(custom.getPath()).getAvailableBytes(),
+                                       volumeRemovable(c, custom), true));
+            } catch (IllegalArgumentException e) {
+                android.util.Log.w("LGPE", "storage: " + e);
+            }
         }
         return list;
+    }
+
+    private static boolean volumeRemovable(Context c, File dir) {
+        StorageManager sm = c.getSystemService(StorageManager.class);
+        StorageVolume v = sm != null ? sm.getStorageVolume(dir) : null;
+        return v != null && v.isRemovable();
     }
 
     /** Remembers the games root (the caller checks that no setup is running and nothing is installed). */
@@ -158,10 +236,10 @@ final class GameFolders {
         return list;
     }
 
-    /** Whether the games root is one of the places on offer (a mounted volume's). */
+    /** Whether the games root is one of the places on offer (a mounted volume's), or a usable custom folder. */
     static boolean available(Context c, File games) {
         for (Candidate k : candidates(c)) if (k.games.equals(games)) return true;
-        return false;
+        return usableCustom(c, games);
     }
 
     /**
@@ -189,7 +267,7 @@ final class GameFolders {
     /** Whether the games root is on a volume the player can take out (an SD card). */
     static boolean removable(Context c, File games) {
         for (Candidate k : candidates(c)) if (k.games.equals(games)) return k.removable;
-        return false;
+        return usableCustom(c, games) && volumeRemovable(c, games);
     }
 
     /** "pikachu" / "eevee" from the native setup's game name ("Pikachu", "Eevee"), else null. */
@@ -332,9 +410,27 @@ final class GameFolders {
         deleteTree(c, old);
     }
 
+    private static List<File> customRoots(Context c) {
+        List<File> list = new ArrayList<>();
+        for (File f : new File[] {customRoot(c), readRoot(c, MOVING_FILE), readRoot(c, MOVED_FILE)})
+            if (f != null && usableCustom(c, f)) list.add(f);
+        return list;
+    }
+
+    /** Whether a canonical path (with its trailing separator) is a title, staging or old folder directly in the root. */
+    private static boolean inCustomRoot(File root, String path) throws IOException {
+        String prefix = root.getCanonicalPath() + File.separator;
+        if (!path.startsWith(prefix) || path.length() == prefix.length()) return false;
+        String first = path.substring(prefix.length(), path.indexOf(File.separatorChar, prefix.length()));
+        if (first.equals(STAGING) || first.startsWith(OLD)) return true;
+        for (String t : TITLES) if (t.equals(first)) return true;
+        return false;
+    }
+
     /**
      * Deletes a folder of the app's own (the games, the setup kit), links not followed. Refuses anything outside the
-     * app's storage: its internal files, its folder on each volume, and the custom games root.
+     * app's storage: its internal files, its folder on each volume, and, in the custom games root (the stored one, or
+     * the one a move is to or from), only <root>/<title>, <root>/.setup and <root>/.old-*: never the root itself.
      */
     static void deleteTree(Context c, File dir) throws IOException {
         if (!Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
@@ -342,8 +438,7 @@ final class GameFolders {
         boolean ours = path.startsWith(c.getFilesDir().getCanonicalPath() + File.separator);
         for (File root : c.getExternalFilesDirs(null))
             if (root != null && path.startsWith(root.getCanonicalPath() + File.separator)) ours = true;
-        File custom = customRoot(c);
-        if (custom != null && path.startsWith(custom.getCanonicalPath() + File.separator)) ours = true;
+        if (!ours) for (File custom : customRoots(c)) if (inCustomRoot(custom, path)) ours = true;
         if (!ours) throw new IOException("Refusing to delete " + dir);
         Files.walkFileTree(dir.toPath(), new SimpleFileVisitor<Path>() {
             @Override
