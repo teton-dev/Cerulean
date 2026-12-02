@@ -25,6 +25,7 @@
 #include "../settings.h"
 #include "../input_bind.h"
 #include "../paths.h"
+#include "../rumble.h"
 volatile uint64_t g_remote_loaded_at, g_remote_loads;  // (research: runtime/nvn/vulkan/device.c LARECOMP_SHOT_INPUT)
 
 enum {
@@ -59,6 +60,7 @@ JNIEXPORT void JNICALL Java_dev_lgpe_port_TouchControls_nativeSetState(JNIEnv *e
 #endif
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
+static SDL_Gamepad *rumble_pad;  // pad, or NULL for a built-in one: the device's own motor is its (note_family)
 static _Atomic int64_t sampling;
 
 // Host keys / buttons held by a test script (LARECOMP_HOST_INPUT, input_frame): they go through the bindings
@@ -289,7 +291,11 @@ static void sensors_set(bool on) {
         last_src = src ? src : "";
     }
 }
-void input_ui_tick(void) { sensors_set(gyro_aiming && g_settings.gyro_aim && !menu_input_captured()); }
+static bool app_hidden;  // (UI thread: in the background or without focus, nothing vibrates)
+void input_ui_tick(void) {
+    sensors_set(gyro_aiming && g_settings.gyro_aim && !menu_input_captured());
+    rumble_ui_tick(rumble_pad, app_hidden || !g_settings.vibration || menu_input_captured());
+}
 
 // The real gyroscope's turn rate now in screen axes (radians / s), and the accelerometer's if there is one.
 static bool sensors_read(double w[3], double a[3], bool *have_a) {
@@ -501,14 +507,28 @@ bool input_user_blocked(const SDL_Event *e) {
 // Controller family for the button prompts (runtime/nvn/texpatch.c): 0 Nintendo / other / none, 1 Xbox, 2 PlayStation.
 // LARECOMP_PAD_TYPE=xbox|playstation|nintendo pretends one is attached (tests).
 static _Atomic int pad_family;
-static void note_family(void) {
+// A handheld's own controller, by name (Android calls them external too). TouchControls.java BUILT_IN_NAMES lists the
+// same two: the on-screen controls default to off there.
+static bool built_in_name(const char *name) {
 #ifdef __ANDROID__
-    // The RP6 and the Odin 3 report Android's letter keycodes through SDL's positional button slots. (TouchControls.java
-    // BUILT_IN_NAMES lists the same two: built-in controllers, so the on-screen controls default to off there.)
-    const char *pn = pad ? SDL_GetGamepadName(pad) : NULL;
-    if (pn && (!strcmp(pn, "Retroid Pocket Controller") || !strcmp(pn, "Odin Controller")))
-        bind_set_layout(BIND_LAYOUT_XBOX);
+    return name && (!strcmp(name, "Retroid Pocket Controller") || !strcmp(name, "Odin Controller"));
+#else
+    (void)name;
+    return false;
 #endif
+}
+static void note_family(void) {
+    // (Android says a built-in pad can vibrate, but the RP6's has no force feedback: what it is sent goes nowhere)
+    bool built_in = pad && built_in_name(SDL_GetGamepadName(pad));
+    rumble_pad = built_in ? NULL : pad;
+    // The RP6 and the Odin 3 report Android's letter keycodes through SDL's positional button slots: the Xbox layout.
+    // Another controller used on such a device goes by position again, as it does everywhere else.
+    bool handheld = built_in;
+    int n = 0;
+    SDL_JoystickID *ids = pad && !built_in ? SDL_GetGamepads(&n) : NULL;
+    for (int i = 0; ids && i < n; i++) handheld |= built_in_name(SDL_GetGamepadNameForID(ids[i]));
+    SDL_free(ids);
+    if (handheld) bind_set_layout(built_in ? BIND_LAYOUT_XBOX : BIND_LAYOUT_NINTENDO);
     int f = 0;
     if (pad) switch (SDL_GetGamepadType(pad)) {
         case SDL_GAMEPAD_TYPE_XBOX360: case SDL_GAMEPAD_TYPE_XBOXONE: f = 1; break;
@@ -527,14 +547,46 @@ int input_pad_family(void) {
     return env >= 0 ? env : pad_family;
 }
 
+static void close_pad(void) {
+    if (!pad) return;
+    if (sensor_mx) {  // (its gyroscope with it: the next aim looks again)
+        SDL_LockMutex(sensor_mx);
+        if (sensor_pad == pad) sensor_pad = NULL, sensors_on = false;
+        SDL_UnlockMutex(sensor_mx);
+    }
+    rumble_ui_tick(rumble_pad, true);
+    SDL_CloseGamepad(pad);
+    pad = rumble_pad = NULL;
+}
+
+// The controller the game reads: one that was plugged in or paired before a handheld's own, else the first there is.
+// Called whenever controllers come or go; one in use stays unless it is the built-in one and another is there.
+static void pick_pad(void) {
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    int best = -1;
+    for (int i = 0; ids && i < n && best < 0; i++)
+        if (!built_in_name(SDL_GetGamepadNameForID(ids[i]))) best = i;
+    bool keep = pad && (best < 0 || !built_in_name(SDL_GetGamepadName(pad)));
+    if (!keep && ids && n > 0) {
+        SDL_Gamepad *next = SDL_OpenGamepad(ids[best < 0 ? 0 : best]);
+        if (next) {
+            close_pad();
+            pad = next;
+            LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad));
+            note_family();
+        } else {
+            LOG("[input] gamepad did not open: %s\n", SDL_GetError());
+        }
+    }
+    SDL_free(ids);
+}
+
 void input_handle_event(const SDL_Event *e) {
     static bool scanned;  // pads present at startup: their ADDED event may have gone to the start screen's loop
     if (!scanned) {
         scanned = true;
-        int n = 0;
-        SDL_JoystickID *ids = SDL_GetGamepads(&n);
-        if (n > 0 && !pad) { pad = SDL_OpenGamepad(ids[0]); LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad)); note_family(); }
-        SDL_free(ids);
+        pick_pad();
     }
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
@@ -588,20 +640,25 @@ void input_handle_event(const SDL_Event *e) {
     }
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         mouse_release();
+        // fall through
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        app_hidden = true;
+        rumble_ui_tick(rumble_pad, true);  // (now: the loop may stop before its next tick)
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: case SDL_EVENT_DID_ENTER_FOREGROUND:
+        app_hidden = false;
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
-        if (!pad) { pad = SDL_OpenGamepad(e->gdevice.which); LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad)); note_family(); }
+        pick_pad();
+        recompute_pad();  // (nothing held on the one before stays held)
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
         if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) {
-            if (sensor_mx) {  // (its gyroscope with it: the next aim looks again)
-                SDL_LockMutex(sensor_mx);
-                if (sensor_pad == pad) sensor_pad = NULL, sensors_on = false;
-                SDL_UnlockMutex(sensor_mx);
-            }
-            SDL_CloseGamepad(pad);
-            pad = NULL;
+            close_pad();
             note_family();
+            // Another one there takes over: SDL's own driver for a controller (Switch on USB) can add it before
+            // the system's copy of the same one is removed
+            pick_pad();
         }
         recompute_pad();
         break;
@@ -1048,11 +1105,21 @@ static uint32_t npad_id_used(uint32_t *style) {
     return id;
 }
 
+// The game's vibration manager asks about players 1 and 2 (npad ids 0, 1) only, and makes no vibration devices for a
+// player it finds no controller for: with the one controller as handheld (id 0x20) nothing ever vibrated. Its question
+// is known by the code it returns to (cbz w0; ldr w8, [x19, #0x64]; cmp w8, w0 - one place in Pikachu's and Eevee's
+// main alike), so every other caller still sees player 1 as absent.
+static bool vibration_manager_asks(uint64_t return_to) {
+    const uint32_t *code = (const uint32_t *)(uintptr_t)return_to;
+    return (code[0] & 0xff00001f) == 0x34000000 && code[1] == 0xb9406668 && code[2] == 0x6b00011f;
+}
+
 HLE_FUNC("_ZN2nn3hid15GetNpadStyleSetERKj", hid_style_set) {
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[0], style;
     static int nlog;
     if (nlog++ < 4) LOG("[input] GetNpadStyleSet id %#x\n", id);
-    c->x[0] = id == npad_id_used(&style) ? style : 0;
+    uint32_t used = npad_id_used(&style);
+    c->x[0] = id == used || (id == 0 && used == 0x20 && vibration_manager_asks(c->x[30])) ? style : 0;
 }
 
 // BindNpadStyleSetUpdateEvent(id, SystemEventType*, clear mode): signaled once so the game sees a
@@ -1262,7 +1329,8 @@ HLE_FUNC("_ZN2nn3hid16GetGestureStatesEPNS0_12GestureStateEi", hid_gesture_state
     c->x[0] = (uint64_t)n;
 }
 
-// Vibration devices: accepted but inert (the SDK's vibration node graph stays recompiled).
+// Vibration: the SDK's vibration node graph stays recompiled and sends to the hid service (runtime/services/hid_set.c;
+// runtime/hle/rumble.c plays it). Initializing a device needs nothing.
 HLE_FUNC("_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", hid_init_vibration) { (void)c; }
 // Six-axis (motion) sensor. Let's Go aims Poke Ball throws with the gyro in handheld mode; with no sensor behind it
 // the SDK read garbage and the aim went into the sky. The rest pose is a controller lying level (identity orientation,

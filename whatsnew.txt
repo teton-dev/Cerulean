@@ -1,5 +1,7 @@
-Cerulean 1.2
+Cerulean 1.3
 
-- GPU drivers that only support Vulkan 1.1 or 1.2 now work when they have the extensions the game needs.
-- A GPU driver that can't run the game now gets a message saying so, with how to import another, instead of a crash.
-- Game picker: Y (or "GPU driver") imports a GPU driver. The driver is checked before a game is set up.
+- Vibration: the game's rumble now plays on your controller, or on the device's own motor when there is none. A Nintendo Switch controller on USB gets full HD rumble. Devices whose motor is only on or off now get lighter pulses for light rumble instead of a full buzz. Turn it off with the sidebar's Vibration switch.
+- An external controller now takes priority over the device's built-in one.
+- Trainer battles at 60 fps: fixed the flickering strip during the trainer's slide-in.
+- Model and texture mods (experimental): Import a mod in the sidebar now takes any .zip with a romfs folder, not only Let's Go Polished. Mods that change gameplay are refused. They may crash, especially with Traditional Wild Battle or Catching on.
+- Game picker: a Mods screen (X / Y, or hold a game) turns all mods off or removes one, so a mod that keeps the game from starting can be undone.

@@ -78,7 +78,7 @@ final class SaveTransfer {
         }
     }
 
-    private static boolean gameRunning(Context ctx) {
+    static boolean gameRunning(Context ctx) {
         List<ActivityManager.RunningAppProcessInfo> all =
             ctx.getSystemService(ActivityManager.class).getRunningAppProcesses();
         if (all != null)

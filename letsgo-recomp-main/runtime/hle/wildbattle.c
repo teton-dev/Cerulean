@@ -696,11 +696,54 @@ static void debug_warp(Cpu *c) {
     (void)c;
 #endif
 }
+// A test's trainer battle, to look at a trainer's opening (the slide-in, its streaks) without finding the trainer:
+// setprop debug.lgpe.trainer <id>, taken once each time the value changes, on the world's update. The id is the trainer's
+// number in bin/trainer/trainer_data (trainer_data_NNN.bin; the names in trainer_id_hash_table.tbl are in the same order:
+// TRID_INSECT_* are the Bug Catchers). It calls the game's script native CallTrainerBattleCore (Pikachu 1.0.0
+// f_700017e120: x0 = the script's amx, x1 -> its argument cells, 8 bytes each: [0] 0x40 (the size of the cells), [1] a
+// first trainer's id, 0 for a single battle, [2] the trainer's id, [3] 0, [4] option flags (a Bug Catcher's: 0x200), with
+// a blank amx of our own: the native only stores the "script waits" status in it
+// (f_7000672df0, amx + 0xa4). No script is waiting, so when the battle ends nothing resumes: a look at the opening,
+// not a playable battle. Nothing is saved.
+#define TRAINER_BATTLE GUEST_ADDRESS(0x700017e120ull)
+static void debug_trainer(Cpu *c) {
+#ifdef __ANDROID__
+    extern bool rt_game_build_full(void);
+    static char last[92];
+    static uint64_t at;
+    if (at++ % 30) return;
+    char v[92] = "";
+    __system_property_get("debug.lgpe.trainer", v);
+    if (!strcmp(v, last)) return;
+    char *end;
+    unsigned long id = strtoul(v, &end, 10);
+    if (end == v || *end || id == 0 || id >= 602) {  // (not a number: rest; 0 is TRID_NULL, 602 trainers in the data)
+        snprintf(last, sizeof last, "%s", v);
+        return;
+    }
+    if (!rt_game_build_full() || g_active || g_hidden || g_catch.catching) return;  // (tried again at the next poll)
+    snprintf(last, sizeof last, "%s", v);
+    Cpu save = *c;
+    c->sp = (c->sp - 0x400) & ~0xfull;
+    uint64_t *args = (uint64_t *)(uintptr_t)(c->sp + 0x40);
+    uint8_t *amx = (uint8_t *)(uintptr_t)(c->sp + 0x100);
+    memset(args, 0, 0x40);
+    memset(amx, 0, 0x200);
+    args[0] = 0x40, args[2] = id, args[4] = 0x200;  // (cells as a script's call of a single trainer passes them)
+    c->x[0] = c->sp + 0x100, c->x[1] = c->sp + 0x40;
+    LOG("[wild] f%llu test trainer battle %lu\n", (unsigned long long)renderer_game_frame(), id);
+    rt_call_original(c, TRAINER_BATTLE);
+    *c = save;
+#else
+    (void)c;
+#endif
+}
 static int field_hook(Cpu *c, uint64_t addr) {
     (void)addr;
     static unsigned ticks;
     if (!(ticks++ % 30)) ride_look(c);  // (starter_rides: what the map says, for the battles that can't ask it)
     debug_warp(c);
+    debug_trainer(c);
     if (g_lost && !g_active) {
         g_lost = false;
         g_fadein_done = true;  // (the black-out screen does its own)

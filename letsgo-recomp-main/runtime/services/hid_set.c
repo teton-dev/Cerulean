@@ -4,6 +4,7 @@
 #include "../mods.h"
 #include "../hle.h"
 #include "../ipc.h"
+#include "../rumble.h"
 
 static uint32_t new_event_handle(void) {
     uint32_t w, r;
@@ -25,6 +26,13 @@ static void applet_resource(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
+// The SDK's vibration mixer ends here (runtime/hle/rumble.c plays it).
+static void vibration_send(uint32_t handle, const void *value) {
+    VibrationValue v;
+    memcpy(&v, value, sizeof v);
+    rumble_set(VIBRATION_HANDLE_SIDE(handle), &v);
+}
+
 SERVICE("hid", hid) {
     (void)s;
     switch (req->cmd) {
@@ -37,7 +45,20 @@ SERVICE("hid", hid) {
     case 101: OUT(uint32_t, 0) = g_npad_supported_styles; resp_size(resp, 4); break;  // GetSupportedNpadStyleSet
     case 121: OUT(int64_t, 0) = 0; resp_size(resp, 8); break;      // GetNpadJoyHoldType
     case 129: OUT(int64_t, 0) = 0; resp_size(resp, 8); break;      // GetNpadHandheldActivationMode
-    case 201: case 202: case 203: case 206: case 207: case 208: case 209: break;  // vibration
+    case 201:  // SendVibrationValue: {handle, VibrationValue, aruid}
+        if (req->data_size >= 4 + sizeof(VibrationValue)) vibration_send(IN(uint32_t, 0), req->data + 4);
+        break;
+    case 206: {  // SendVibrationValues: the handles and the values, one buffer each
+        IpcBuf *handles = in_buf(req, 0), *values = in_buf(req, 1);
+        if (!handles || !values || !handles->addr || !values->addr) break;
+        uint64_t n = handles->size / 4;
+        if (values->size / sizeof(VibrationValue) < n) n = values->size / sizeof(VibrationValue);
+        for (uint64_t i = 0; i < n && i < 32; i++)
+            vibration_send(((const uint32_t *)(uintptr_t)handles->addr)[i],
+                           (const VibrationValue *)(uintptr_t)values->addr + i);
+        break;
+    }
+    case 202: case 203: case 207: case 208: case 209: break;  // other vibration calls: accepted
     case 200: memset(resp->data, 0, 0x10); OUT(uint32_t, 0) = 1; resp_size(resp, 0x10); break;
     default: break;  // Activate*/Set*: accept
     }

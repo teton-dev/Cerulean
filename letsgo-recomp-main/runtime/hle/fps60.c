@@ -84,6 +84,37 @@ static bool g_nonworld;  // (the world didn't update in the last frame: at 2 alw
 #define FIELD_SCENE_VT GUEST_ADDRESS(0x700154c978ull)
 static uint64_t g_field_stack;
 static volatile bool g_menu_open;
+// A conversation's textbox: the world stopped (no menu), and the camera updated is still the world's own, not moved
+// since the world stopped. A cutscene brings cameras of its own (the cutscene scene main+0x15dae48 in place of the
+// field: two others, in turn) or moves the world's; from then until the world runs again it counts as a cutscene, at
+// 30 (Odin 3, debug.lgpe.stacklog, 2026-11-22). Pikachu 1.0.0.
+static bool g_was_field;           // (the last present was a world frame: the world's update ran, no battle / capture)
+static uint64_t g_talk_cam;        // the world's camera, as its last world frame left it
+static float g_talk_view[16];
+static bool g_talk_cut;            // another camera, or the world's moved, since the world stopped
+static void talk_cam(uint64_t cam) {
+    if (cam < GUEST_ADDRESS(0x7000000000ull)) return;
+    const float *v = (const float *)(uintptr_t)(cam + 0x60);
+    if (g_was_field) { g_talk_cam = cam, g_talk_cut = false; memcpy(g_talk_view, v, sizeof g_talk_view); return; }
+    if (cam != g_talk_cam || memcmp(g_talk_view, v, sizeof g_talk_view)) g_talk_cut = true;
+}
+static bool talk_now(void) { return !g_was_field && g_talk_cam && !g_talk_cut && !g_menu_open; }
+// Research (debug.lgpe.talkhold, live, bits; default 7): what a conversation at 60 holds on its in-between updates -
+// 1 the scene stacks' update, 2 the processes' run, 4 the scene timeline counters. Its text came out choppy at 60
+// (letters every other image): which of them prints it.
+static int talk_hold(void) {
+    static int v = 7;
+#ifdef __ANDROID__
+    static uint64_t at;
+    if (at++ % 60 == 0) {
+        char s[PROP_VALUE_MAX] = "";
+        __system_property_get("debug.lgpe.talkhold", s);
+        v = s[0] ? atoi(s) : 7;
+    }
+#endif
+    return v;
+}
+static bool talk_free(int bit) { return talk_now() && !(talk_hold() & bit); }
 // Not before the world's first update (the title, its Pikachu sequence, the intro): that runs on a path the holds below
 // don't reach (the scene stack is empty there), so it ran twice per tick - Pikachu covering ground at twice the pace
 // of his animations. At 30 there, as the game made it.
@@ -103,7 +134,7 @@ static uint32_t g_scene_g1;
 static bool g_stats;
 static unsigned long g_n_world, g_n_acc, g_n_tick_ask, g_n_tick_do;
 int rt_scene_tick(void) {
-    int r = scene60_now() ? !g_half : !(g_all60 && g_scene && (renderer_game_frame() & 1));
+    int r = scene60_now() ? !g_half || talk_free(4) : !(g_all60 && g_scene && (renderer_game_frame() & 1));
     g_n_tick_ask++, g_n_tick_do += r;
     return r;
 }
@@ -263,11 +294,112 @@ static int g_charlog;  // (research: debug.lgpe.charlog, below)
 static bool half_update(void) { return scene60_now() && g_half; }
 bool fps60_half_update(void) { return half_update(); }  // (runtime/hle/input.c: the pad held over it)
 bool fps60_scene60_active(void) { return scene60_now(); }  // (runtime/nvn/vulkan/exec.c: objects the logic moves, smoothed)
+// Research (debug.lgpe.proclog=1, live): in a conversation, every process run on a logic update - its vtable, and the
+// words of its first 0x400 bytes that changed since its run before (once a second: how often, and the last change).
+// To find what types a textbox's letters and how many each run adds.
+#define PL_N 24
+#define PL_W (0x400 / 4)
+static struct { uint64_t obj, vt; uint32_t snap[PL_W]; uint16_t n[PL_W]; uint32_t was[PL_W], now[PL_W]; unsigned runs; bool have; } g_pl[PL_N];
+// (and the heap objects the conversation's process points to, one level: 0x200 bytes each - the letters may be kept there)
+#define PR_N 64
+#define PR_W (0x200 / 4)
+static struct { uint64_t at, from; uint32_t snap[PR_W]; uint16_t n[PR_W]; uint32_t was[PR_W], now[PR_W]; bool have; } g_pr[PR_N];
+static int g_pr_n;
+static uint64_t g_pr_owner;
+static void proc_regions(uint64_t o) {
+    if (g_pr_owner != o) { memset(g_pr, 0, sizeof g_pr); g_pr_n = 0; g_pr_owner = o; }
+    const uint64_t *q = (const uint64_t *)(uintptr_t)o;
+    for (int k = 0; k < 0x400 / 8 && g_pr_n < PR_N; k++) {
+        uint64_t a = q[k];
+        if (a < GUEST_ADDRESS(0x7100000000ull) || a + 0x200 > GUEST_HI || (a & 7) || (a >= o && a < o + 0x400)) continue;
+        int j = 0;
+        while (j < g_pr_n && g_pr[j].at != a) j++;
+        if (j == g_pr_n) g_pr[g_pr_n].at = a, g_pr[g_pr_n].from = (uint64_t)k * 8, g_pr_n++;
+    }
+    for (int j = 0; j < g_pr_n; j++) {
+        const uint32_t *w = (const uint32_t *)(uintptr_t)g_pr[j].at;
+        if (g_pr[j].have)
+            for (int k = 0; k < PR_W; k++)
+                if (w[k] != g_pr[j].snap[k]) g_pr[j].n[k]++, g_pr[j].was[k] = g_pr[j].snap[k], g_pr[j].now[k] = w[k];
+        memcpy(g_pr[j].snap, w, sizeof g_pr[j].snap);
+        g_pr[j].have = true;
+    }
+}
+static void proc_regions_log(unsigned runs) {
+    for (int j = 0; j < g_pr_n; j++) {
+        char buf[1400];
+        int len = 0, nw = 0;
+        for (int k = 0; k < PR_W && len < (int)sizeof buf - 64; k++) {
+            if (!g_pr[j].n[k] || g_pr[j].n[k] * 3 < runs) continue;  // (changing on a third of the runs or more)
+            nw++;
+            if (nw <= 24) len += snprintf(buf + len, sizeof buf - len, " +%x x%u %x>%x", k * 4, g_pr[j].n[k], g_pr[j].was[k], g_pr[j].now[k]);
+        }
+        buf[len] = 0;
+        if (nw) LOG("[proclog]   via +%llx: %llx vt main+%llx, words changing %d:%s\n", (unsigned long long)g_pr[j].from, (unsigned long long)g_pr[j].at,
+                    (unsigned long long)(*(const uint64_t *)(uintptr_t)g_pr[j].at - GUEST_ADDRESS(0x7000000000ull)), nw, buf);
+        memset(g_pr[j].n, 0, sizeof g_pr[j].n);
+    }
+}
+static void proc_log(uint64_t o) {
+    static int on;
+    static uint64_t at, t_log;
+#ifdef __ANDROID__
+    if (at++ % 120 == 0) {
+        char v[PROP_VALUE_MAX] = "";
+        __system_property_get("debug.lgpe.proclog", v);
+        on = v[0] == '1';
+    }
+#endif
+    if (!on || !talk_now() || g_half || o < GUEST_ADDRESS(0x7100000000ull) || o + 0x400 > GUEST_HI) return;
+    int i = 0;
+    while (i < PL_N && g_pl[i].obj && g_pl[i].obj != o) i++;
+    if (i == PL_N) return;
+    const uint32_t *w = (const uint32_t *)(uintptr_t)o;
+    if (g_pl[i].obj != o) { memset(&g_pl[i], 0, sizeof g_pl[i]); g_pl[i].obj = o; }
+    g_pl[i].vt = *(const uint64_t *)(uintptr_t)o;
+    if (g_pl[i].have)
+        for (int k = 0; k < PL_W; k++)
+            if (w[k] != g_pl[i].snap[k]) g_pl[i].n[k]++, g_pl[i].was[k] = g_pl[i].snap[k], g_pl[i].now[k] = w[k];
+    memcpy(g_pl[i].snap, w, sizeof g_pl[i].snap);
+    g_pl[i].have = true, g_pl[i].runs++;
+    if (g_pl[i].vt == GUEST_ADDRESS(0x700153a4e0ull)) proc_regions(o);  // (the process that runs through a conversation)
+    extern uint64_t plat_now_ns(void);
+    uint64_t t = plat_now_ns();
+    if (t - t_log < 1000000000ull) return;
+    t_log = t;
+    for (int j = 0; j < PL_N && g_pl[j].obj; j++) {
+        if (!g_pl[j].runs) continue;
+        char buf[1400];
+        buf[0] = 0;
+        int len = 0, nw = 0;
+        for (int k = 0; k < PL_W && len < (int)sizeof buf - 64; k++) {
+            if (!g_pl[j].n[k]) continue;
+            nw++;
+            if (nw <= 24) len += snprintf(buf + len, sizeof buf - len, " +%x x%u %x>%x", k * 4, g_pl[j].n[k], g_pl[j].was[k], g_pl[j].now[k]);
+        }
+        LOG("[proclog] present %llu: process %llx vt main+%llx runs %u, words changed %d:%s\n", (unsigned long long)renderer_game_frame(),
+            (unsigned long long)g_pl[j].obj, (unsigned long long)(g_pl[j].vt - GUEST_ADDRESS(0x7000000000ull)), g_pl[j].runs, nw, buf);
+        if (g_pl[j].obj == g_pr_owner) proc_regions_log(g_pl[j].runs);
+        memset(g_pl[j].n, 0, sizeof g_pl[j].n);
+        g_pl[j].runs = 0;
+    }
+}
 static int proc_run_hook(Cpu *c, uint64_t addr) {
     (void)addr;
     if (!full_build()) return 0;
+    proc_log(c->x[0]);
+    // (research, debug.lgpe.talkhold bit 8: in a conversation every process runs on every update, with G[1] - the
+    // game's frame step - at 60 for the run: the step its timers took is 2 sixtieths a run at 30)
+    if (talk_now() && (talk_hold() & 8)) {
+        volatile uint32_t *g1 = (volatile uint32_t *)(uintptr_t)G1_ADDR;
+        uint32_t was = *g1;
+        *g1 = G1_60HZ;
+        rt_call_original(c, addr);
+        *g1 = was;
+        return 1;
+    }
     uint32_t state = *(volatile uint32_t *)(uintptr_t)(c->x[0] + 0x6c);
-    if (!half_update() || state >= 2) return 0;
+    if (!half_update() || state >= 2 || talk_free(2)) return 0;
     c->x[0] = 0;  // ("still running")
     return 1;
 }
@@ -322,7 +454,7 @@ static void stack_wait(void) {
 // Research (debug.lgpe.stacklog=1, live): each scene stack's contents (depth, every scene's vtable and state, the
 // stack's +0x64) whenever they change, with whether the world updated in the frame before - to tell a menu from a
 // cutscene (both stop the world).
-static void stack_log(uint8_t *m) {
+static bool stacklog_on(void) {
     static int on;
     static uint64_t at;
 #ifdef __ANDROID__
@@ -332,7 +464,10 @@ static void stack_log(uint8_t *m) {
         on = v[0] == '1';
     }
 #endif
-    if (!on || !full_build()) return;
+    return on;
+}
+static void stack_log(uint8_t *m) {
+    if (!stacklog_on() || !full_build()) return;
     static struct { uint64_t m, sig; } seen[8];
     uint64_t n = *(uint64_t *)(m + 0x108), sig = 0xcbf29ce484222325ull ^ n ^ ((uint64_t)*(uint32_t *)(m + 0x64) << 40);
     char buf[512];
@@ -367,7 +502,7 @@ static int scene_stack_hook(Cpu *c, uint64_t addr) {
     }
     stack_wait();
     if (scene60_now()) g_n_cap++;
-    if (!half_update() || !full_build()) return 0;
+    if (!half_update() || !full_build() || talk_free(1)) return 0;
     uint8_t *m = (uint8_t *)(uintptr_t)c->x[0];
     uint64_t n = *(uint64_t *)(m + 0x108);
     {   // (research, debug.lgpe.charlog: why a scene's stack is or isn't held - once a second)
@@ -423,7 +558,28 @@ static void cam_put_back(void) {
         for (int k = 0; k < 3; k++) memcpy((void *)(uintptr_t)(g_cam[i].cam + g_cam_off[k]), g_cam[i].real[k], 64);
     }
 }
+// (research, debug.lgpe.stacklog=1: the camera each update moves - the world's own, seen in world frames, or another -
+// and whether its view changed since the update before; logged when that changes. To tell a conversation's textbox
+// from a cutscene: both stop the world without a menu.)
+static uint64_t g_world_cam;
+static void cam_log(uint64_t cam) {
+    if (!stacklog_on() || !full_build() || cam < GUEST_ADDRESS(0x7000000000ull)) return;
+    if (g_world && g_field_ran) g_world_cam = cam;
+    static uint64_t last_cam;
+    static float last_v[16];
+    static int last_state = -1;
+    const float *v = (const float *)(uintptr_t)(cam + 0x60);
+    bool moved = cam == last_cam && memcmp(last_v, v, sizeof last_v) != 0;
+    int state = (cam == g_world_cam) | moved << 1 | (int)g_world << 2;
+    if (cam != last_cam || state != last_state)
+        LOG("[camlog] present %llu world %d: camera %llx (%s) %s\n", (unsigned long long)renderer_game_frame(), (int)g_world,
+            (unsigned long long)cam, cam == g_world_cam ? "the world's" : "another", moved ? "moving" : "still");
+    last_cam = cam, last_state = state;
+    memcpy(last_v, v, sizeof last_v);
+}
 static int cam_update_hook(Cpu *c, uint64_t addr) {
+    cam_log(c->x[0]);
+    if (full_build()) talk_cam(c->x[0]);
     static int off = -1;
     if (off < 0) off = getenv("LARECOMP_FPS60_CAM_OFF") != NULL;
     uint64_t cam = c->x[0];
@@ -1124,7 +1280,7 @@ void fps60_present(void) {
     static int menu_native = -1;  // (research, LARECOMP_FPS60_MENU_NATIVE=1: menus at 60 natively, as before HISTORICO 47)
     if (menu_native < 0) menu_native = getenv("LARECOMP_FPS60_MENU_NATIVE") != NULL;
     bool w = !g_special && (g_field_ran || menu_native);
-    g_nonworld = !g_field_ran && (g_scene60 >= 2 || (g_scene60 == 1 && g_menu_open));
+    g_nonworld = !g_field_ran && (g_scene60 >= 2 || (g_scene60 == 1 && (g_menu_open || talk_now())));
     if (scene60_now()) {
         w = true;  // (captures and battles - 2: all that isn't the world - at 60, their logic at 30)
         extern uint64_t plat_now_ns(void);
@@ -1153,6 +1309,7 @@ void fps60_present(void) {
         g_scene_g1 = g_half || g_was_half ? g1_for(60) : G1_ORIGINAL;
     } else g_half = g_was_half = false, g_tick_acc = 0, g_scene_g1 = 0;
     world_step(w && g_field_ran && !scene60_now());
+    g_was_field = g_field_ran && !g_special;
     g_field_ran = false;
     g_world = w;
     static int last = -1;  // 0 world, 1 menu (in-between images), 2 battle / capture
@@ -1172,7 +1329,7 @@ void fps60_configure(void) {
     extern void settings_load(void);
     settings_load();  // (read once; without the launcher it would come later, in boot)
     if (!getenv("LARECOMP_FPS60")) g_on = g_settings.fps >= 60, g_all60 = false;
-    // (1 by default since 2026-11-22: cutscenes at the game's 30, menus at 60 (g_menu_open). At 2 the cutscenes' logic ran on every other
+    // (1 by default since 2026-11-22: cutscenes at the game's 30, menus and conversations' textboxes at 60 (g_menu_open, talk_now). At 2 the cutscenes' logic ran on every other
     // update with the images between drawn half a step on, and Pikachu's place and animations in the lab cutscene came out
     // wrong - Odin 3; not worth the work while the world, battles and captures are at 60)
     g_scene60 = getenv("LARECOMP_FPS60_SCENE") ? atoi(getenv("LARECOMP_FPS60_SCENE")) : 1;  // (0: battles and captures at 30 too)

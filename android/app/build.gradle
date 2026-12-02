@@ -39,8 +39,8 @@ android {
         targetSdk 34
         // Raise both for every release: the app offers a release whose tag is a later versionName, and Android
         // installs it only with a higher versionCode.
-        versionCode 3
-        versionName '1.2'
+        versionCode 4
+        versionName '1.3'
         ndk { abiFilters 'arm64-v8a' }
         buildConfigField 'String', 'GAMELIB_ID', "\"${gamelibId}\""
     }

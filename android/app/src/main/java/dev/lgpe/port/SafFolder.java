@@ -5,6 +5,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -28,6 +29,15 @@ final class SafFolder {
         this.tree = tree;
         ids.put("", DocumentsContract.getTreeDocumentId(tree));
         folders.put("", true);
+    }
+
+    /** The name the document picker shows for a picked document. */
+    static String displayName(ContentResolver resolver, Uri u) {
+        try (Cursor c = resolver.query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (RuntimeException ignored) { }
+        String last = u.getLastPathSegment();
+        return last != null ? last.substring(last.lastIndexOf(':') + 1) : u.toString();
     }
 
     /** The entries of the folder rel: "d\t<name>" or "f\t<size>\t<name>"; null when it isn't a folder. */

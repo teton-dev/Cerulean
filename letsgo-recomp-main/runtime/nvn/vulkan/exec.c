@@ -4514,6 +4514,33 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         }
         if (skinned_vs) g_exp_count[2]++;
     }
+    // The trainer slide-in's two streak quads (fragment programs d182... and 7b86...) are attached to the camera and their matrix (vertex cbuf 10, words 16 - 63) steps once per
+    // logic update, i.e. at 30 a second while fps60.c's camera blend moves the view at 60: the streaks flickered against the trainer. Like the objects (ob_world), the matrix
+    // is shown halfway between the last two logic states on the update's own present; the held present shows the real one.
+    extern bool fps60_scene60_active(void);
+    if (stage == 0 && k == 10 && size >= 48 * 4 && size <= 0x200 && fps60_scene60_active() &&
+        (g_cur_fs_hash == 0xd182ecd7604c2ba3ull || g_cur_fs_hash == 0x7b86f76c3fc7e7b8ull)) {
+        static struct { uint64_t frame; float cur[48], mid[48]; bool have, shown; } qs[2];
+        int ix = g_cur_fs_hash == 0x7b86f76c3fc7e7b8ull;
+        const float *m = (const float *)(uintptr_t)r.addr;
+        uint64_t f = renderer_present_count();
+        if (!(qs[ix].have && qs[ix].frame == f)) {
+            qs[ix].shown = false;
+            // (the update shows as a step in the translation words 17 - 19; a step over 200 units is a cut: shown as it is)
+            if (qs[ix].have && qs[ix].frame + 1 == f && memcmp(m + 17, qs[ix].cur + 1, 3 * sizeof(float)) && fabsf(m[19] - qs[ix].cur[3]) < 200.0f) {
+                for (int i = 0; i < 48; i++) qs[ix].mid[i] = 0.5f * (qs[ix].cur[i] + m[16 + i]);
+                qs[ix].shown = true;
+            }
+            memcpy(qs[ix].cur, m + 16, sizeof qs[ix].cur);
+            qs[ix].frame = f, qs[ix].have = true;
+        }
+        if (qs[ix].shown) {
+            uint8_t tmp[0x200];
+            memcpy(tmp, m, size);
+            memcpy(tmp + 16 * 4, qs[ix].mid, sizeof qs[ix].mid);
+            return ubo_span(vk_transient_copy(tmp, size, 256), size);
+        }
+    }
     if (ipd) return ubo_span(vk_transient_copy(ipd, size, 256), size);  // (the replay's blended copy)
     // (objects in a scene at 60: each shown halfway between its last two states - ob_world / ob_palette above)
     if (stage == 0 && ob_key && st.ds[0] && size <= r.size) {

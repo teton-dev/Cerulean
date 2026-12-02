@@ -73,8 +73,14 @@ public final class GameActivity extends SDLActivity {
     private void pickMod() { pickZip(PICK_MOD); }
 
     private void pickZip(int code) {
+        android.content.Intent pick = GpuDrivers.zipPicker();
+        // (.rar / .7z selectable for a mod too: the importer then says what to do with one, instead of a greyed file)
+        if (code == PICK_MOD)
+            pick.putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[] {
+                "application/zip", "application/x-zip-compressed", "application/octet-stream", "application/vnd.rar",
+                "application/rar", "application/x-rar-compressed", "application/x-7z-compressed"});
         try {
-            startActivityForResult(GpuDrivers.zipPicker(), code);
+            startActivityForResult(pick, code);
         } catch (android.content.ActivityNotFoundException e) {
             if (sidebar != null && code == PICK_DRIVER) {
                 GpuDrivers.Result r = new GpuDrivers.Result();
@@ -231,6 +237,15 @@ public final class GameActivity extends SDLActivity {
             controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             controller.hide(WindowInsets.Type.systemBars());
         }
+    }
+
+    // Native (runtime/hle/rumble.c, only from the SDL event loop's thread): the game's rumble on this device's own
+    // motor (DeviceVibrator). strength 0..1, 0 stops it. False: nothing here can vibrate.
+    private DeviceVibrator deviceVibrator;
+
+    public boolean vibrateDevice(float strength, int ms) {
+        if (deviceVibrator == null) deviceVibrator = new DeviceVibrator(this);
+        return deviceVibrator.play(strength, ms);
     }
 
     // Native (runtime/perf_android.c): run the panel at the display mode of this size closest to hz. 30 and 60 fps both

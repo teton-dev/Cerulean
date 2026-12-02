@@ -74,6 +74,7 @@ Settings g_settings = {
     .stick_aim_speed = 90.0f,
     .reverb = true,
     .movie_audio = true,
+    .vibration = true,
     .show_fps = false,
     .render_thread = true,
     .vertex_read = VREAD_AUTO,
@@ -174,6 +175,7 @@ static void parse_line(const char *line) {
     else if (!strcmp(key, "fg_quality")) {}  // (a setting of a test version: the in-between images are always full size)
     else if (!strcmp(key, "render_thread")) g_settings.render_thread = atoi(val) != 0;
     else if (!strcmp(key, "vertex_read")) g_settings.vertex_read = !strcmp(val, "direct") ? VREAD_DIRECT : !strcmp(val, "copy") ? VREAD_COPY : VREAD_AUTO;
+    else if (!strcmp(key, "vibration")) g_settings.vibration = atoi(val) != 0;
     else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
     else if (!strcmp(key, "wild_battle")) g_settings.wild_battle = atoi(val) != 0;
     else if (!strcmp(key, "traditional_catch")) g_settings.traditional_catch = atoi(val) != 0;
@@ -391,6 +393,7 @@ void settings_save(void) {
     fprintf(f, "render_thread = %d\n", g_settings.render_thread);
     fprintf(f, "vertex_read = %s\n", g_settings.vertex_read == VREAD_DIRECT ? "direct" : g_settings.vertex_read == VREAD_COPY ? "copy" : "auto");
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
+    fprintf(f, "vibration = %d\n", g_settings.vibration);
     fprintf(f, "wild_battle = %d\n", g_settings.wild_battle);
     fprintf(f, "traditional_catch = %d\n", g_settings.traditional_catch);
     fprintf(f, "better_chaining = %d\n", g_settings.better_chaining);

@@ -11,6 +11,7 @@
 //    first one on (L9-WILD-BATTLE-PLAN.md stages C-E).
 //  - Better Chaining (better_chaining): a catch combo's extra shiny rolls on every spawn of the chained species, not
 //    only the next one (runtime/hle/chaining.c); with or without the wild battles.
+//  - Vibration (vibration): the game's rumble on the controller's or the device's motors (runtime/hle/rumble.c).
 //  - Frame rate 30 / 60 (fps; runtime/hle/fps60.c follows it live), the Docked / Handheld profile (profile: the game
 //    is told its operation mode, runtime/services/am.c; the render base is 720 lines handheld, runtime/nvn/
 //    output_scale.c), dynamic resolution (resolution = dynamic | match).
@@ -60,6 +61,7 @@ enum {
     CER_SHOW_FPS = 1 << 13,     // the frame-rate counter is on (runtime/ui/menu.mm)
     CER_CHAIN = 1 << 14,        // Better Chaining on (the setting)
     CER_CHAIN_AVAILABLE = 1 << 15,  // this game build has Better Chaining's address (known once the game has booted)
+    CER_VIBRATION = 1 << 16,    // vibration on (the setting)
 };
 
 static volatile bool g_cerulean_booted;  // runtime/main.c, after the wild battles' configure: the build is known
@@ -83,6 +85,7 @@ JNIEXPORT jint JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanState(JNIEn
     if (g_settings.res_mode == RES_DYNAMIC) s |= CER_DYNRES;
     if (g_settings.show_fps) s |= CER_SHOW_FPS;
     if (g_settings.better_chaining) s |= CER_CHAIN;
+    if (g_settings.vibration) s |= CER_VIBRATION;
     if (g_cerulean_booted && chaining_available()) s |= CER_CHAIN_AVAILABLE;
     if (g_cerulean_booted && strcmp(mods_booted(), g_settings.mod)) s |= CER_MODS_CHANGED;
     char tag[128];
@@ -132,7 +135,7 @@ JNIEXPORT void JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanRestart(JNI
     rt_request_reboot(RT_REBOOT_GAME);
 }
 
-// which: 0 Traditional Wild Battle Mode, 1 Traditional Catching Mode, 2..5 below, 6 Better Chaining. Saved at once (one line of larecomp.ini).
+// which: 0 Traditional Wild Battle Mode, 1 Traditional Catching Mode, 2..5 below, 6 Better Chaining, 7 vibration. Saved at once (one line of larecomp.ini).
 JNIEXPORT void JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanSet(JNIEnv *env, jclass cls, jint which, jboolean on) {
     (void)env, (void)cls;
     bool v = on != JNI_FALSE;
@@ -162,6 +165,10 @@ JNIEXPORT void JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanSet(JNIEnv 
         g_settings.better_chaining = v;
         settings_store("better_chaining", v ? "1" : "0");
         LOG("[cerulean] Better Chaining %s\n", v ? "on" : "off");
+    } else if (which == 7) {  // vibration (runtime/hle/input.c reads it every tick)
+        g_settings.vibration = v;
+        settings_store("vibration", v ? "1" : "0");
+        LOG("[cerulean] vibration %s\n", v ? "on" : "off");
     }
 }
 

@@ -5,7 +5,6 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -14,7 +13,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.OpenableColumns;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
@@ -33,6 +31,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -47,13 +46,15 @@ public final class SetupActivity extends Activity {
     static final String EXTRA_TITLE = "title", EXTRA_UPDATE = "update";
     private static final int PICK_PACKAGE = 1, PICK_KEYS = 2, PICK_TITLE_KEYS = 3, PICK_FOLDER = 4, PICK_PC = 5,
                              EXPORT_SAVE = 6, IMPORT_SAVE = 7;
-    private enum Screen { CHOOSE, PACKAGE, FOLDER, UPDATE, SAVES, RUNNING, DONE, FAILED }
+    private enum Screen { CHOOSE, PACKAGE, FOLDER, UPDATE, SAVES, MODS, RUNNING, DONE, FAILED }
 
     private Screen screen;
     private String title;  // pikachu / eevee
     private Uri pkg, keys, titleKeys, folder;
     private boolean pcPackage, mali;
     private Screen savesFrom = Screen.CHOOSE;  // where "Save data" was opened
+    private Screen modsFrom = Screen.CHOOSE;   // where "Mods" was opened
+    private String modsMessage;  // why the last change of the mods didn't happen
     private String saveMessage;  // the last export's or import's result
     private LinearLayout column;
     private TextView heading, banner, stepText, detail;
@@ -158,6 +159,7 @@ public final class SetupActivity extends Activity {
                 button("Extracted folder", "A folder with exefs and romfs (or romfs.bin)", v -> pickFolder(false));
                 button("PC package", "A folder made by the Cerulean PC tool", v -> pickFolder(true));
                 button("Save data", "Export or import your save", v -> showSaves());
+                modsButton();
                 button("Back", null, v -> leave());
                 break;
             case PACKAGE:
@@ -185,8 +187,24 @@ public final class SetupActivity extends Activity {
                 first = button("Update", "A few minutes, longer if the game code is rebuilt", v -> start("update"));
                 button("Set up from scratch", null, v -> show(Screen.CHOOSE));
                 button("Save data", "Export or import your save", v -> showSaves());
+                modsButton();
                 button("Back", null, v -> leave());
                 break;
+            case MODS: {
+                List<String> active = ModImporter.active(this);
+                column.addView(text("Mods are imported and switched on in the game's sidebar. Here they can be turned off "
+                                    + "or removed, for example when a mod keeps the game from starting.", 15, false),
+                               margins(dp(10), dp(6)));
+                if (modsMessage != null) column.addView(text(modsMessage, 16, true), margins(dp(4), dp(8)));
+                Button off = button("Turn off all mods", "The mods stay imported", v -> changeMods(null));
+                off.setEnabled(!active.isEmpty());
+                if (!active.isEmpty()) first = off;
+                for (ModImporter.Installed m : ModImporter.installed(this))
+                    button("Remove " + m.name, active.contains(m.id) ? "On" : "Off", v -> confirmRemove(m));
+                Button back = button("Back", null, v -> show(modsFrom));
+                if (first == null) first = back;
+                break;
+            }
             case SAVES: {
                 boolean exists = SaveTransfer.file(this, title).isFile();
                 String mod = SaveTransfer.saveMod(this);
@@ -259,6 +277,44 @@ public final class SetupActivity extends Activity {
     }
 
     // ------------------------------------------------------------------ save data (SaveTransfer)
+    private void modsButton() {
+        if (!ModImporter.installed(this).isEmpty())
+            button("Mods", "Turn off or remove imported mods", v -> {
+                modsFrom = screen;
+                modsMessage = null;
+                show(Screen.MODS);
+            });
+    }
+
+    private void confirmRemove(ModImporter.Installed m) {
+        new AlertDialog.Builder(this)
+            .setMessage("Remove " + m.name + "? Its files are deleted from this app."
+                        + (m.ownSave ? " Its save file is kept." : ""))
+            .setPositiveButton("Remove", (d, w) -> changeMods(m.id))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    /** Removes one mod (turned off first), or turns all of them off (id null). Not while the game runs. */
+    private void changeMods(String id) {
+        modsMessage = null;
+        if (SaveTransfer.gameRunning(this)) {
+            modsMessage = "The game is still running. Close it first.";
+        } else {
+            try {
+                List<String> list = ModImporter.active(this);
+                if (id == null) list.clear();
+                else list.remove(id);
+                ModImporter.setActive(this, list);
+                if (id != null) ModImporter.remove(this, id);
+            } catch (java.io.IOException e) {
+                android.util.Log.w("LGPE", "mods: " + e);
+                modsMessage = "Couldn't change the mods: " + e.getMessage();
+            }
+        }
+        show(Screen.MODS);
+    }
+
     private void showSaves() {
         savesFrom = screen;
         saveMessage = null;
@@ -432,6 +488,7 @@ public final class SetupActivity extends Activity {
         switch (screen) {
             case PACKAGE: case FOLDER: show(Screen.CHOOSE); break;
             case SAVES: show(savesFrom); break;
+            case MODS: show(modsFrom); break;
             default: leave();
         }
     }
@@ -453,6 +510,8 @@ public final class SetupActivity extends Activity {
         }
         return super.dispatchKeyEvent(e);
     }
+
+    private String displayName(Uri u) { return SafFolder.displayName(getContentResolver(), u); }
 
     // ------------------------------------------------------------------ views
     private static String name(String title) { return "eevee".equals(title) ? "Let's Go, Eevee!" : "Let's Go, Pikachu!"; }
@@ -515,12 +574,4 @@ public final class SetupActivity extends Activity {
     }
 
     private static Uri uri(String s) { return s != null ? Uri.parse(s) : null; }
-
-    private String displayName(Uri u) {
-        try (Cursor c = getContentResolver().query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
-        } catch (RuntimeException ignored) { }
-        String last = u.getLastPathSegment();
-        return last != null ? last.substring(last.lastIndexOf(':') + 1) : u.toString();
-    }
 }

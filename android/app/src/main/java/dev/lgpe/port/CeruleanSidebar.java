@@ -31,10 +31,10 @@ import java.util.List;
  * the runtime (runtime/cerulean.c); the keys and sticks still reach SDL, so nothing is left pressed when it closes.
  *
  * Sections: Gameplay (the wild battle switches), Display (frame rate, Docked / Handheld profile, dynamic resolution),
- * Mods (the installed ROM hacks, the importer, the restart that applies them), a row that opens the touch controls'
+ * Mods (the installed mods, the importer, the restart that applies them), a row that opens the touch controls'
  * own menu, the GPU driver and Help. Switching a mod on or off (or
- * importing one) first asks, in the panel: a data hack plays its own save file (runtime/services/fs.c), and the change
- * applies at the next boot.
+ * importing one) first asks, in the panel: a data hack plays its own save file (runtime/services/fs.c), other mods are
+ * experimental, and the change applies at the next boot.
  *
  * Navigation: touch, or the d-pad / left stick (up and down pick a row, left and right switch it off and on or pick
  * a side), the game's A button to switch or run, its B button or Back to close (from the touch controls' menu: back
@@ -43,7 +43,7 @@ import java.util.List;
 final class CeruleanSidebar {
     interface Host {
         int state();                       // runtime/cerulean.c CER_* bits
-        void set(int which, boolean on);   // 0 wild battles, 1 catching, 2 60 fps, 3 handheld, 4 dynamic resolution, 5 fps counter, 6 Better Chaining
+        void set(int which, boolean on);   // 0 wild battles, 1 catching, 2 60 fps, 3 handheld, 4 dynamic resolution, 5 fps counter, 6 Better Chaining, 7 vibration
         void opened(boolean open);
         String resolution();               // the render resolution now ("1920 × 1080 (100%)")
         String mods();                     // the active mods, '|' between them
@@ -64,7 +64,8 @@ final class CeruleanSidebar {
     static final int CER_WILD = 1, CER_CATCH = 2, CER_AVAILABLE = 4, CER_BOOTED = 8, CER_CATCH_READY = 16,
                      CER_IN_BATTLE = 32, CER_XBOX = 64, CER_FPS60 = 128, CER_HANDHELD = 256, CER_DYNRES = 512,
                      CER_MODS_CHANGED = 1024, CER_FPS_FORCED = 2048, CER_MOD_SAVE = 4096,
-                     CER_SHOW_FPS = 8192, CER_CHAIN = 16384, CER_CHAIN_AVAILABLE = 32768;
+                     CER_SHOW_FPS = 8192, CER_CHAIN = 16384, CER_CHAIN_AVAILABLE = 32768,
+                     CER_VIBRATION = 65536;
 
     private static final int ACCENT = 0xFF2A9DF4;      // cerulean
     private static final int PANEL = 0xF20E1824;       // deep navy, nearly opaque
@@ -98,7 +99,9 @@ final class CeruleanSidebar {
     private static final class Pending {
         String id, name;
         boolean on;
+        boolean ownSave;   // a data hack with a save of its own; else a model / texture mod (experimental)
         boolean imported;  // just imported (the prompt says so)
+        String note;       // what the import left out, or null
     }
     private Pending pending;
     private boolean catchPrompt;  // the restart prompt for the CATCH button is up
@@ -242,7 +245,9 @@ final class CeruleanSidebar {
                 p.id = r.id;
                 p.name = r.name;
                 p.on = true;
+                p.ownSave = r.ownSave;
                 p.imported = true;
+                p.note = r.note;
                 ask(p);
                 return;
             }
@@ -298,7 +303,13 @@ final class CeruleanSidebar {
             List<String> l = activeMods();
             l.remove(p.id);
             if (p.on) l.add(p.id);
-            host.setMods(String.join("|", l));
+            String joined = String.join("|", l);
+            if (joined.length() >= 1000) {  // (the runtime's setting holds 1023 characters)
+                importStatus = "Too many mods are on. Turn one off first.";
+                refresh();
+                return;
+            }
+            host.setMods(joined);
             if (now) {
                 close();
                 panel.postDelayed(host::restart, 200);
@@ -316,17 +327,30 @@ final class CeruleanSidebar {
         TextView name = text(p.name, 20, TEXT, true);
         name.setPadding(dp(16), 0, dp(12), dp(10));
         content.addView(name);
-        String save = p.on
-            ? "This mod keeps its own save file. Your current save isn't touched, and it comes back when you turn the "
-              + "mod off. The first time, the game starts a new adventure."
-            : "The game goes back to your own save file. The mod's save is kept for when you turn it on again.";
+        String save;
+        if (!p.ownSave) save = "Your save file stays the one in use.";
+        else if (p.on)
+            save = "This mod keeps its own save file. Your current save isn't touched, and it comes back when you turn "
+                   + "the mod off. The first time, the game starts a new adventure.";
+        else save = "The game goes back to your own save file. The mod's save is kept for when you turn it on again.";
         note((p.imported ? "Imported.\n\n" : "") + save, TEXT);
+        if (p.note != null) note(p.note, WARN);
+        if (p.on && !p.ownSave) note(experimentalWarning(), WARN);
         note("Mods load when the game starts. Restarting loses unsaved progress: save first.", WARN);
         actionRow("confirm:restart", p.on ? "Turn on and restart" : "Turn off and restart",
                   "The game starts again now.", () -> answer(true, true));
         actionRow("confirm:later", p.on ? "Turn on later" : "Turn off later",
                   "Applies the next time the game starts.", () -> answer(true, false));
         actionRow("confirm:cancel", "Cancel", p.on ? "The mod stays off." : "The mod stays on.", () -> answer(false, false));
+    }
+
+    /** The warning for model / texture mods, naming the patches that make a crash likelier when they are on. */
+    private String experimentalWarning() {
+        String s = "Model and texture mods are experimental and may crash the game, especially with Traditional Wild "
+                   + "Battle Mode or Traditional Catching Mode on.";
+        if ((state & CER_WILD) != 0)
+            s += (state & CER_CATCH) != 0 ? " Both are on now." : " Traditional Wild Battle Mode is on now.";
+        return s + "\nIf the game won't start: on the first screen, hold the game (or press X / Y), then Mods.";
     }
 
     /** Traditional Catching is on, but this boot has no CATCH button: it is made when the game starts. */
@@ -462,6 +486,9 @@ final class CeruleanSidebar {
                              + "combo breaks. Re-enter an area for new ones.",
                            (state & CER_CHAIN) != 0, on -> host.set(6, on));
         ch.enabled = chainUsable;
+        switchRow("vibration", "Vibration",
+                  "The game's rumble, on the controller or on this device. A Switch Pro Controller on USB gets HD rumble.",
+                  (state & CER_VIBRATION) != 0, on -> host.set(7, on));
 
         // ---- Display
         section("DISPLAY", true);
@@ -482,33 +509,36 @@ final class CeruleanSidebar {
 
         // ---- Mods
         section("MODS", true);
+        note(experimentalWarning(), WARN);
         List<String> active = activeMods();
-        List<ModImporter.Installed> mods = ModImporter.installed(activity);
-        ModImporter.Known known = ModImporter.KNOWN[0];
-        boolean knownInstalled = false;
         boolean changed = (state & CER_MODS_CHANGED) != 0;
-        for (ModImporter.Installed m : mods) {
-            knownInstalled |= m.id.equals(known.id);
-            String d = (m.author != null ? "by " + m.author + ". " : "") + (m.summary != null ? m.summary : "");
+        for (ModImporter.Installed m : ModImporter.installed(activity)) {
             boolean on = active.contains(m.id);
-            d = d.trim() + "\n" + (on && !changed && (state & CER_MOD_SAVE) != 0 ? "Playing its own save file now."
-                                                                                : "Uses its own save file.");
+            String d;
+            if (m.ownSave) {
+                d = (m.author != null ? "by " + m.author + ". " : "") + (m.summary != null ? m.summary : "");
+                d = d.trim() + "\n" + (on && !changed && (state & CER_MOD_SAVE) != 0 ? "Playing its own save file now."
+                                                                                   : "Uses its own save file.");
+            } else {
+                d = "Model / texture mod (experimental). Doesn't change your save file.";
+            }
             Row mr = switchRow("mod:" + m.id, m.name, d, on, v -> {
                 Pending p = new Pending();
                 p.id = m.id;
                 p.name = m.name;
                 p.on = v;
+                p.ownSave = m.ownSave;
                 ask(p);
             });
             mr.prompts = true;
         }
-        if (!knownInstalled) {
-            Row imp = actionRow("import", "Import " + known.name + "\u2026",
-                                importStatus != null ? importStatus
-                                : "Choose the mod's .zip (by " + known.author + "). It gets its own save file.",
-                                () -> { if (!importing) host.pickMod(); });
-            imp.enabled = !importing;
-        }
+        ModImporter.Known known = ModImporter.KNOWN[0];
+        Row imp = actionRow("import", "Import a mod\u2026",
+                            importStatus != null ? importStatus
+                            : "A .zip with a romfs folder: model and texture mods, or " + known.name + " (by "
+                              + known.author + ").",
+                            () -> { if (!importing) host.pickMod(); });
+        imp.enabled = !importing;
         if (changed) {
             Row r = actionRow("restart", "Restart game to apply",
                               "Mods and their save load when the game starts. Save first: unsaved progress is lost.",

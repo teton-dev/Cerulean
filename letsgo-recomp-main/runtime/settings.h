@@ -95,6 +95,7 @@ typedef struct {
     float stick_aim_speed; // right stick: degrees per second at full tilt
     bool reverb;         // room reverb effect
     bool movie_audio;
+    bool vibration;      // the game's rumble on the controller's or the device's motors (runtime/hle/rumble.c)
     bool show_fps;
     bool dpad_move;      // the d-pad (and arrow keys) move the player like the stick
     bool render_thread;  // the backend runs on its own thread (runtime/nvn/vulkan/renderthread.c); default on
