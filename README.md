@@ -78,7 +78,7 @@ You can also set the whole game to 30 fps in the sidebar, which uses less power.
 | **Minimally tested** | Mali GPUs. |
 | **Game** | Let's Go, Pikachu! or Let's Go, Eevee! v1.0.0 (tested), from your own cartridge or eShop copy: `.xci`, `.nsp` or extracted files. |
 | **Keys** | For `.xci` / `.nsp`: your own console's `prod.keys` (an `.nsp` may also need `title.keys`). |
-| **Storage** | About 8 GB free during setup, in addition to your copy of the game; about 5 GB after. |
+| **Storage** | About 8 GB free during setup, in addition to your copy of the game; about 5 GB after. Setup can use an SD card (exFAT) or a folder of your choice instead of internal storage. |
 | **Memory** | 6 GB of RAM minimum. |
 
 ## Install
@@ -91,6 +91,14 @@ You can also set the whole game to 30 fps in the sidebar, which uses less power.
    Pocket 6 it took about 25 minutes from an extracted folder (not yet timed from an `.xci`). Keep the device
    charging; you can switch apps meanwhile. You can delete your own copy of the game file afterwards.
 5. Press **Play**. Settings and mods are in the sidebar: press Back in game.
+
+### Where the game is stored
+
+**Storage** on the setup screen chooses where the games live: internal storage, an SD card, or a folder of your own
+(**Custom folder…**, which asks for All files access). An SD card must be formatted exFAT, because the game's data file
+is over 4 GB. With games already installed, picking another place offers to move them; the move can take a few
+minutes. Your saves stay in the app in every case. Games in the app's own storage are removed with the app, but a custom
+folder stays.
 
 ### Setting up on a PC instead
 
