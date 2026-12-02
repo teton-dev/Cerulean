@@ -9,6 +9,7 @@ import android.os.storage.StorageVolume;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -130,6 +131,22 @@ final class GameFolders {
         }
         if (tmp != null) tmp.delete();
         return false;
+    }
+
+    /**
+     * Checks that the file system under the games root takes the game's data file (over 4 GiB: FAT32 does not). The
+     * free-space call can't tell, so a file of that size is made and removed again; an IOException says it can't be.
+     */
+    static void checkLargeFiles(File games) throws IOException {
+        File probe = new File(games, ".probe");
+        try (RandomAccessFile f = new RandomAccessFile(probe, "rw")) {
+            f.setLength(4L << 30);
+        } catch (IOException e) {
+            throw new IOException("This SD card can't hold the game's 4.5 GB data file. Format it as exFAT, or set up on "
+                                  + "internal storage.", e);
+        } finally {
+            probe.delete();
+        }
     }
 
     /** A name for the games root in messages: the volume's, or the path. */

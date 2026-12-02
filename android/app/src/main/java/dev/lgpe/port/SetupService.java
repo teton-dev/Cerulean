@@ -114,6 +114,15 @@ public final class SetupService extends Service {
                 if (!staging.mkdirs()) throw new IOException("Can't create " + staging);
             }
             checkSpace(games, in, mode);
+            if (("package".equals(mode) || "folder".equals(mode)) && GameFolders.removable(this, games)) {
+                say(SetupStatus.PREPARING, "Checking the SD card…", 0);
+                long t0 = System.currentTimeMillis();
+                try {
+                    GameFolders.checkLargeFiles(games);
+                } finally {
+                    android.util.Log.i("LGPE", "setup: SD card probe took " + (System.currentTimeMillis() - t0) + " ms");
+                }
+            }
             File kit = unpackKit();
             if (cancelled) throw new Stopped();
 
