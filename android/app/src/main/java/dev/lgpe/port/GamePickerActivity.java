@@ -46,7 +46,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final int PICK_DRIVER = 0x4347;
     private volatile VulkanCheck.Result vk;  // the driver check's latest answer (null: still running)
-    private boolean importing;
+    private boolean importing, storageMessage;  // (storageMessage: the picker says the games' storage is out)
     private final Runnable refresh = this::refresh;
 
     @Override
@@ -134,7 +134,14 @@ public final class GamePickerActivity extends Activity implements GamePickerView
             GameFolders.finishPendingDelete(this);
         }
         picker.setBusy(importing);
-        if (games == null) picker.setMessage("Game storage is unavailable.");
+        if (games == null) {
+            picker.setMessage("The storage with your games isn't available. Insert the SD card, or choose another storage "
+                              + "location (X, then Storage).");
+            storageMessage = true;
+        } else if (storageMessage) {
+            picker.setMessage(null);
+            storageMessage = false;
+        }
         refresh();
         picker.requestFocus();
         if (playWhenShown != null) {
@@ -161,7 +168,8 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         for (GamePickerView.Entry e : entries) {
             GameFolders.State st = games != null ? GameFolders.state(new File(games, e.key)) : GameFolders.State.MISSING;
             e.installed = st == GameFolders.State.READY;
-            if (running && e.key.equals(setup.title))
+            if (games == null) e.subtitle = "Storage not available";
+            else if (running && e.key.equals(setup.title))
                 e.subtitle = String.format(Locale.ROOT, "Setting up… %d%%", (int) (setup.progress * 100));
             else if (st == GameFolders.State.MISSING) e.subtitle = "Not set up: press to set it up";
             else if (st == GameFolders.State.NEEDS_BUILD) e.subtitle = "Needs an update for this version";
@@ -260,7 +268,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
 
     @Override
     public void onChosen(GamePickerView.Entry e) {
-        if (games == null) return;
+        if (games == null) { onSetup(e); return; }  // (its screen offers the storage choice only)
         File game = new File(games, e.key);
         getSharedPreferences("picker", MODE_PRIVATE).edit().putString("last_game", e.key).apply();
         if (currentGame != null && game.getAbsolutePath().equals(currentGame.getStringExtra("gameData"))) {

@@ -197,6 +197,9 @@ final class LogExporter {
          .append(" (").append(Build.DEVICE).append(")\n");
         s.append("SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');
         s.append("Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        java.io.File games = GameFolders.gamesDir(c);
+        s.append("Game storage: ").append(games != null ? GameFolders.label(c, games) + " (" + games.getPath() + ")"
+                                          : "not available").append('\n');
         if (extra != null && !extra.isEmpty()) s.append(extra).append('\n');
         s.append("------------------------------------------------------------\n");
         return s.toString();
