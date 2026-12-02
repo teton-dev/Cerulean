@@ -22,8 +22,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 /**
- * The launcher: the game picker (GamePickerView) over the whole screen. A game is files/games/<pikachu|eevee> on the
- * app's external storage (GameFolders: exefs/, romfs.bin and lasgame.so built for this app's game library id), set up
+ * The launcher: the game picker (GamePickerView) over the whole screen. A game is <pikachu|eevee> in the games root the
+ * player chose, the device's or an SD card (GameFolders: exefs/, romfs.bin and lasgame.so built for this app's game library id), set up
  * on the device from the player's own files (SetupActivity, SetupService). The chosen one's library is staged into the
  * code cache and the game runs in GameActivity (its own process), in this task: the picker closes as it starts, so
  * the app is one screen in the recent apps, and launching it again while the game runs returns to the game.

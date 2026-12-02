@@ -33,7 +33,7 @@ import java.util.zip.ZipInputStream;
  * The on-device setup, in a process of its own (":setup") as a foreground service: it goes on while the player
  * switches apps or the screen turns off, and a crash in it leaves the picker standing. It prepares what the native
  * setup needs (the setup kit unpacked once per version, the picked files opened), runs it (runtime/gamesetup.c through
- * runtime/platform/android_setup.c) into files/games/.setup, then puts the result in place of the title's folder
+ * runtime/platform/android_setup.c) into .setup in the games root (GameFolders.gamesDir), then puts the result in place of the title's folder
  * (GameFolders.install). Progress and the result go to SetupStatus and the notification.
  *
  * Start: ACTION_START with EXTRA_MODE ("package": EXTRA_PACKAGE, EXTRA_KEYS, optional EXTRA_TITLE_KEYS; "folder":
@@ -227,10 +227,12 @@ public final class SetupService extends Service {
         if ("package".equals(mode)) need += Math.max(GAME_BYTES, size(Uri.parse(in.getStringExtra(EXTRA_PACKAGE))));
         else if ("folder".equals(mode)) need += GAME_BYTES;
         long free = new StatFs(games.getPath()).getAvailableBytes();
-        android.util.Log.i("LGPE", "setup: " + (free >> 20) + " MB free, about " + (need >> 20) + " MB needed");
+        android.util.Log.i("LGPE", "setup: " + (free >> 20) + " MB free on " + GameFolders.label(this, games) + ", about "
+                           + (need >> 20) + " MB needed");
         if (free < need)
-            throw new IOException(String.format(Locale.ROOT, "Setup needs about %.1f GB free on this device; there are %.1f GB.",
-                                                need / 1e9, free / 1e9));
+            throw new IOException(String.format(Locale.ROOT, "Setup needs about %.1f GB free %s; there are %.1f GB.",
+                                                need / 1e9, GameFolders.removable(this, games) ? "on the SD card" : "on this device",
+                                                free / 1e9));
     }
 
     private long size(Uri uri) {
