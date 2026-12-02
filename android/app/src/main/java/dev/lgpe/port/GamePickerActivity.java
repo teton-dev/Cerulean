@@ -129,7 +129,10 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         super.onResume();
         fullscreen();
         games = GameFolders.gamesDir(this);
-        if (!SetupStatus.read(this).alive()) GameFolders.recover(this, games);  // (never between a running install's renames)
+        if (!SetupStatus.read(this).alive()) {  // (never between a running install's renames)
+            GameFolders.recover(this, games);
+            GameFolders.finishPendingDelete(this);
+        }
         picker.setBusy(importing);
         if (games == null) picker.setMessage("Game storage is unavailable.");
         refresh();
@@ -205,19 +208,10 @@ public final class GamePickerActivity extends Activity implements GamePickerView
             .show();
     }
 
-    /** Whether the game's process runs (the driver setting is its to write then: GpuDrivers.choose). */
-    private boolean gameRunning() {
-        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
-        java.util.List<android.app.ActivityManager.RunningAppProcessInfo> ps = am != null ? am.getRunningAppProcesses() : null;
-        if (ps != null) for (android.app.ActivityManager.RunningAppProcessInfo pi : ps)
-            if ((getPackageName() + ":game").equals(pi.processName)) return true;
-        return false;
-    }
-
     @Override
     public void onDriver() {
         if (importing) return;
-        if (gameRunning()) {
+        if (SetupStatus.gameRunning(this)) {
             picker.setMessage("Close the game first:\nits driver is chosen when it starts (or use its sidebar).");
             return;
         }
@@ -245,7 +239,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
                 VulkanCheck.Result c = VulkanCheck.probe(this, r.id);
                 if (c.state == VulkanCheck.State.NOT_USABLE)
                     msg = r.name + " was imported, but it can't run the game\n(" + c.gpu + ", Vulkan " + c.at + "). The driver in use stays chosen.";
-                else if (gameRunning() || !GpuDrivers.choose(this, r.id))
+                else if (SetupStatus.gameRunning(this) || !GpuDrivers.choose(this, r.id))
                     msg = r.name + " was imported.\nChoose it in the game's sidebar (GPU DRIVER).";
                 else
                     msg = r.name + " was imported and is chosen for the next start."

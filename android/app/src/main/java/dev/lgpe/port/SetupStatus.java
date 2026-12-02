@@ -1,5 +1,6 @@
 package dev.lgpe.port;
 
+import android.app.ActivityManager;
 import android.content.Context;
 
 import java.io.File;
@@ -8,6 +9,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.List;
 import java.util.Properties;
 
 /**
@@ -32,7 +34,7 @@ final class SetupStatus {
     String step = "";      // the service's own words for a step that isn't the native setup's
     String message = "";   // what went wrong (or, with DONE, a note: the shader precompile didn't finish)
     String title = "";     // the title the setup is for (picked in the picker; the game found, once known)
-    String mode = "";      // "package", "folder" or "update" (an installed game: its code, its shaders)
+    String mode = "";      // "package", "folder", "update" (an installed game: its code, its shaders) or "move" (the games to another storage)
 
     static File file(Context c) { return new File(new File(c.getFilesDir(), "setup"), "status.properties"); }
     static File log(Context c) { return new File(new File(c.getFilesDir(), "setup"), "setup.log"); }
@@ -88,6 +90,15 @@ final class SetupStatus {
 
     /** It was working when its process went away (killed, or crashed). */
     boolean died() { return running && !alive(); }
+
+    /** Whether the game's process (":game") runs: it holds the game's files open, and its driver is its own to write. */
+    static boolean gameRunning(Context c) {
+        ActivityManager am = c.getSystemService(ActivityManager.class);
+        List<ActivityManager.RunningAppProcessInfo> ps = am != null ? am.getRunningAppProcesses() : null;
+        if (ps != null) for (ActivityManager.RunningAppProcessInfo pi : ps)
+            if ((c.getPackageName() + ":game").equals(pi.processName)) return true;
+        return false;
+    }
 
     static long heartbeatMs() { return HEARTBEAT_MS; }
 

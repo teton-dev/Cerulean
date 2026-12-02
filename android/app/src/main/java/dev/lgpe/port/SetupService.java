@@ -24,7 +24,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -39,12 +44,14 @@ import java.util.zip.ZipInputStream;
  * Start: ACTION_START with EXTRA_MODE ("package": EXTRA_PACKAGE, EXTRA_KEYS, optional EXTRA_TITLE_KEYS; "folder":
  * EXTRA_FOLDER; "update": EXTRA_TITLE's installed folder brought up to date: its game code built again when it is
  * another version's, its shaders precompiled when a pass would add to the cache) and EXTRA_TITLE. The last step of
- * every setup precompiles the shaders. ACTION_CANCEL stops it.
+ * every setup precompiles the shaders; "move": every installed title copied to the games root EXTRA_TARGET (a
+ * GameFolders candidate) and the setting switched to it, with no native setup and no setup kit). ACTION_CANCEL
+ * stops it.
  */
 public final class SetupService extends Service {
     static final String ACTION_START = "dev.lgpe.port.setup.START", ACTION_CANCEL = "dev.lgpe.port.setup.CANCEL";
     static final String EXTRA_MODE = "mode", EXTRA_TITLE = "title", EXTRA_PACKAGE = "package", EXTRA_KEYS = "keys",
-                        EXTRA_TITLE_KEYS = "titleKeys", EXTRA_FOLDER = "folder";
+                        EXTRA_TITLE_KEYS = "titleKeys", EXTRA_FOLDER = "folder", EXTRA_TARGET = "target";
     private static final String CHANNEL = "setup";
     private static final int NOTE_ID = 0x5e70;
     // What a setup needs free on the games' storage besides the game data itself: the generated C, the objects and the
@@ -105,6 +112,13 @@ public final class SetupService extends Service {
             File games = GameFolders.gamesDir(this);  // (resolved once: the whole run keeps this root)
             if (games == null) throw new IOException("The game storage is unavailable.");
             GameFolders.recover(this, games);
+            GameFolders.finishPendingDelete(this);  // (an earlier move's leftovers)
+            if ("move".equals(mode)) {
+                File target = new File(in.getStringExtra(EXTRA_TARGET));
+                moveGames(games, target);
+                finish(SetupStatus.DONE, "Your games are on " + GameFolders.label(this, target) + " now.");
+                return;
+            }
             if (!games.isDirectory() && !games.mkdirs()) throw new IOException("Can't create " + games);
             boolean rebuild = "update".equals(mode);
             File installed = rebuild ? new File(games, title) : null;
@@ -223,11 +237,123 @@ public final class SetupService extends Service {
     private void done() {
         NotificationManager nm = getSystemService(NotificationManager.class);
         stopForeground(STOP_FOREGROUND_REMOVE);
-        String text = status.state == SetupStatus.DONE ? "Ready to play." : status.state == SetupStatus.FAIL_STOPPED
+        String text = status.state == SetupStatus.DONE ? "move".equals(status.mode) ? status.message : "Ready to play." : status.state == SetupStatus.FAIL_STOPPED
                       ? "Setup was stopped." : "Setup failed: " + status.message;
         nm.notify(NOTE_ID, notification(text, -1, false));
         worker = null;
         stopSelf();
+    }
+
+    // ------------------------------------------------------------------ the move
+    private static final long MOVE_SLACK = 100L << 20;
+    private static final String[] WORK_FOLDERS = {".gamebuild", ".unpack"};
+
+    /**
+     * Copies every installed title from the games root to the target (GameFolders: its markers make an interruption
+     * harmless), switches the setting and deletes the old root's. A failure or a stop before the switch removes the
+     * copy again; the games in the old root are not touched until the switch is done.
+     */
+    private void moveGames(File from, File target) throws IOException, Stopped {
+        try {
+            if (target.equals(from)) throw new IOException("The games are there already.");
+            if (!GameFolders.available(this, target)) throw new IOException("That storage isn't available.");
+            List<String> titles = GameFolders.installed(from);
+            if (titles.isEmpty()) throw new IOException("No game is installed.");
+            GameFolders.markMove(this, target);
+            if (!target.isDirectory() && !target.mkdirs()) throw new IOException("Can't create " + target);
+            long total = 0;
+            for (String t : titles) total += treeSize(new File(from, t).toPath());
+            long free = new StatFs(target.getPath()).getAvailableBytes();
+            android.util.Log.i("LGPE", "move: " + (free >> 20) + " MB free on " + GameFolders.label(this, target) + ", "
+                               + (total >> 20) + " MB to copy");
+            if (free < total + MOVE_SLACK)
+                throw new IOException(String.format(Locale.ROOT, "Moving needs about %.1f GB free %s; there are %.1f GB.",
+                                                    (total + MOVE_SLACK) / 1e9, GameFolders.removable(this, target)
+                                                    ? "on the SD card" : "on this device", free / 1e9));
+            if (GameFolders.removable(this, target)) {
+                say(SetupStatus.PREPARING, "Checking the SD card…", 0);
+                GameFolders.checkLargeFiles(target);
+            }
+            File staging = new File(target, GameFolders.STAGING);
+            long[] done = {0};
+            for (String t : titles) {
+                if (cancelled) throw new Stopped();
+                say(SetupStatus.PREPARING, "Moving " + Character.toUpperCase(t.charAt(0)) + t.substring(1) + "…",
+                    total > 0 ? 0.95f * done[0] / total : 0);
+                GameFolders.deleteTree(this, staging);
+                copyTitle(new File(from, t).toPath(), staging.toPath(), done, total);
+                GameFolders.install(this, target, staging, t);
+            }
+            say(SetupStatus.PREPARING, "Finishing…", 0.95f);
+            GameFolders.commitMove(this, from, target);
+        } catch (Throwable e) {
+            GameFolders.finishPendingDelete(this);  // (no switch yet: the copy on the target goes; after it, the old games)
+            throw e;
+        }
+        GameFolders.finishPendingDelete(this);
+    }
+
+    private static long treeSize(Path title) throws IOException {
+        long[] sum = {0};
+        Files.walkFileTree(title, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
+                return skipped(title, d) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) {
+                sum[0] += attrs.size();
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return sum[0];
+    }
+
+    /** A title folder's hidden work folders (the build's and the unpack's) are not part of an install to carry over. */
+    private static boolean skipped(Path title, Path dir) {
+        if (!title.equals(dir.getParent())) return false;
+        for (String w : WORK_FOLDERS) if (w.equals(dir.getFileName().toString())) return true;
+        return false;
+    }
+
+    /**
+     * One title's folder copied to a new place, file by file in chunks (the bytes go to the progress; a stop is seen
+     * within one chunk). Each file keeps its modification time (the shader stamp hashes the data image's and the
+     * code's), is synced, and is checked for its size.
+     */
+    private void copyTitle(Path from, Path to, long[] done, long total) throws IOException, Stopped {
+        byte[] buffer = new byte[1 << 20];
+        try {
+            Files.walkFileTree(from, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) throws IOException {
+                    if (skipped(from, d)) return FileVisitResult.SKIP_SUBTREE;
+                    Files.createDirectories(to.resolve(from.relativize(d)));
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) throws IOException {
+                    Path out = to.resolve(from.relativize(f));
+                    try (InputStream in = Files.newInputStream(f); FileOutputStream o = new FileOutputStream(out.toFile())) {
+                        for (int n; (n = in.read(buffer)) > 0; ) {
+                            if (cancelled) throw new IOException(new Stopped());
+                            o.write(buffer, 0, n);
+                            done[0] += n;
+                            status.progress = total > 0 ? 0.95f * done[0] / total : 0;
+                        }
+                        o.getFD().sync();
+                    }
+                    if (Files.size(out) != attrs.size()) throw new IOException("The copy of " + f.getFileName() + " is not whole.");
+                    Files.setLastModifiedTime(out, attrs.lastModifiedTime());
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            if (e.getCause() instanceof Stopped) throw new Stopped();
+            throw e;
+        }
     }
 
     // ------------------------------------------------------------------ preparing

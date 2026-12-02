@@ -34,13 +34,18 @@ import java.util.List;
  * not make is moved across before the old one is deleted. Renames on one file system are atomic, so a folder under
  * its title's name is always a whole install, and an interruption between the two renames is undone by recover().
  * Saves are elsewhere (the app's internal files: save/, save-pikachu/) and are never touched here.
+ *
+ * Moving the games to another root (SetupService "move") copies each title into <target>/.setup and installs it
+ * there, then switches game_storage and deletes the old root's. Two marker files make an interruption harmless:
+ * game_storage.new (the target, written before the first copy) and game_storage.old (the old root, written just
+ * before the switch); finishPendingDelete() acts on them.
  */
 final class GameFolders {
     static final String[] TITLES = {"pikachu", "eevee"};
     static final String STAGING = ".setup";
     private static final String OLD = ".old-";
 
-    private static final String STORAGE_FILE = "game_storage";
+    private static final String STORAGE_FILE = "game_storage", MOVING_FILE = "game_storage.new", MOVED_FILE = "game_storage.old";
 
     enum State { MISSING, NEEDS_BUILD, READY }
 
@@ -117,10 +122,12 @@ final class GameFolders {
     }
 
     /** Remembers the games root (the caller checks that no setup is running and nothing is installed). */
-    static boolean setGamesDir(Context c, File games) {
-        File dir = c.getFilesDir(), store = new File(dir, STORAGE_FILE), tmp = null;
+    static boolean setGamesDir(Context c, File games) { return writeRoot(c, STORAGE_FILE, games); }
+
+    private static boolean writeRoot(Context c, String name, File games) {
+        File dir = c.getFilesDir(), store = new File(dir, name), tmp = null;
         try {
-            tmp = File.createTempFile(STORAGE_FILE, ".tmp", dir);
+            tmp = File.createTempFile(name, ".tmp", dir);
             try (FileOutputStream o = new FileOutputStream(tmp)) {
                 o.write(games.getPath().getBytes(StandardCharsets.UTF_8));
                 o.getFD().sync();
@@ -130,6 +137,30 @@ final class GameFolders {
             android.util.Log.w("LGPE", "storage: " + e);
         }
         if (tmp != null) tmp.delete();
+        return false;
+    }
+
+    private static File readRoot(Context c, String name) {
+        File f = new File(c.getFilesDir(), name);
+        if (!f.isFile() || f.length() > 4096) return null;
+        try {
+            String path = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+            return path.isEmpty() ? null : new File(path);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** The titles installed in a games root (a folder with the game's files; one that only needs its code built counts). */
+    static List<String> installed(File games) {
+        List<String> list = new ArrayList<>();
+        for (String t : TITLES) if (state(new File(games, t)) != State.MISSING) list.add(t);
+        return list;
+    }
+
+    /** Whether the games root is one of the places on offer (a mounted volume's). */
+    static boolean available(Context c, File games) {
+        for (Candidate k : candidates(c)) if (k.games.equals(games)) return true;
         return false;
     }
 
@@ -220,6 +251,60 @@ final class GameFolders {
             File target = new File(games, t), old = new File(games, OLD + t);
             if (!target.exists() && old.isDirectory() && !old.renameTo(target))
                 android.util.Log.w("LGPE", "setup: could not restore " + old);
+        }
+    }
+
+    /**
+     * Step 0 of a move: files/game_storage.new names the target root, before anything is copied there. While
+     * game_storage still names the old root, the copy on the target is an interrupted move's: finishPendingDelete()
+     * removes it.
+     */
+    static void markMove(Context c, File target) throws IOException {
+        if (!writeRoot(c, MOVING_FILE, target)) throw new IOException("Can't write the storage setting.");
+    }
+
+    /**
+     * Step 4 of a move: files/game_storage.old names the old root, then game_storage the new one, then
+     * game_storage.new goes. Until the setting is written the old root is the active one and stays whole.
+     */
+    static void commitMove(Context c, File from, File target) throws IOException {
+        if (!writeRoot(c, MOVED_FILE, from)) throw new IOException("Can't write the storage setting.");
+        if (!setGamesDir(c, target)) throw new IOException("Can't write the storage setting.");
+        new File(c.getFilesDir(), MOVING_FILE).delete();
+    }
+
+    /**
+     * What an interrupted move left (the caller checks that no setup is running): with game_storage.new, a copy on the
+     * target while the old root is still the chosen one (its .setup and the titles the old root also holds are
+     * deleted); with game_storage.old, the old root's titles and .setup after the setting moved to the new root. A
+     * marker stays while the folders it is about can't be reached (the card is out), and when a delete fails.
+     */
+    static void finishPendingDelete(Context c) {
+        File active = gamesDir(c);
+        if (active == null) return;
+        File moving = readRoot(c, MOVING_FILE);
+        if (moving != null && available(c, moving)) {
+            try {
+                if (!moving.equals(active)) {
+                    deleteTree(c, new File(moving, STAGING));
+                    for (String t : TITLES) if (new File(active, t).exists()) deleteTree(c, new File(moving, t));
+                }
+                new File(c.getFilesDir(), MOVING_FILE).delete();
+            } catch (IOException e) {
+                android.util.Log.w("LGPE", "storage: " + e);
+            }
+        }
+        File moved = readRoot(c, MOVED_FILE);
+        if (moved != null && (moved.equals(active) || available(c, moved))) {
+            try {
+                if (!moved.equals(active)) {
+                    deleteTree(c, new File(moved, STAGING));
+                    for (String t : TITLES) deleteTree(c, new File(moved, t));
+                }
+                new File(c.getFilesDir(), MOVED_FILE).delete();
+            } catch (IOException e) {
+                android.util.Log.w("LGPE", "storage: " + e);
+            }
         }
     }
 
