@@ -131,7 +131,10 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         games = GameFolders.gamesDir(this);
         if (!SetupStatus.read(this).alive()) {  // (never between a running install's renames)
             GameFolders.recover(this, games);
-            GameFolders.finishPendingDelete(this);
+            staging.execute(() -> {  // (deleting a move's leftovers takes a while)
+                GameFolders.finishPendingDelete(this);
+                runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) refresh(); });
+            });
         }
         picker.setBusy(importing);
         if (games == null) {

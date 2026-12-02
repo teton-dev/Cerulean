@@ -30,7 +30,8 @@ import java.util.List;
  * (getExternalFilesDirs/games), or a folder of their own (the custom root, which needs All files access): files/
  * game_storage holds its path, and a missing or empty file means the device's. A chosen root that is not there (the
  * card is out, a card that was formatted and so has a new volume id, the folder gone or the permission revoked) is
- * never replaced by the device's in silence: gamesDir() returns null.
+ * never replaced by the device's in silence: gamesDir() returns null. A custom folder must not hold or sit in the
+ * games' current root, nor already have a title, .setup or .old-* folder in it (the move would take them over).
  *
  * The custom root is the folder itself (<root>/<title>, <root>/.setup, <root>/.old-<title>) and holds the player's
  * other files too, so deleteTree() only takes those three kinds of folder there, never the root. Unlike the app's own
@@ -44,14 +45,16 @@ import java.util.List;
  *
  * Moving the games to another root (SetupService "move") copies each title into <target>/.setup and installs it
  * there, then switches game_storage and deletes the old root's. Two marker files make an interruption harmless:
- * game_storage.new (the target, written before the first copy) and game_storage.old (the old root, written just
- * before the switch); finishPendingDelete() acts on them.
+ * game_storage.new (the target, written before the first copy, then a line for each title the move installs there,
+ * before it does) and game_storage.old (the old root, written just before the switch); finishPendingDelete() acts on
+ * them, and only deletes the titles the move installed. A target that holds or contains the old root is refused.
  */
 final class GameFolders {
     static final String[] TITLES = {"pikachu", "eevee"};
     static final String STAGING = ".setup";
     private static final String OLD = ".old-";
 
+    private static final String CUSTOM = "custom";
     private static final String STORAGE_FILE = "game_storage", MOVING_FILE = "game_storage.new", MOVED_FILE = "game_storage.old";
 
     enum State { MISSING, NEEDS_BUILD, READY }
@@ -134,9 +137,18 @@ final class GameFolders {
     /** Whether the stored games root is a folder of the player's whose use is stopped by the missing All files access. */
     static boolean needsAllFilesAccess(Context c) {
         File stored = readRoot(c, STORAGE_FILE);
-        if (stored == null || Environment.isExternalStorageManager()) return false;
-        for (File d : c.getExternalFilesDirs(null)) if (d != null && new File(d, "games").equals(stored)) return false;
-        return true;
+        return stored != null && !Environment.isExternalStorageManager() && !underAppData(c, stored);
+    }
+
+    /**
+     * Whether a path is in a volume's Android/data/<package> folder, mounted or not (an SD card that is out has no
+     * entry in getExternalFilesDirs, but its path still has the /storage/<uuid>/Android/data/<package> shape).
+     */
+    private static boolean underAppData(Context c, File path) {
+        String p = path.getPath() + File.separator;
+        for (File d : c.getExternalFilesDirs(null))
+            if (d != null && d.getParentFile() != null && p.startsWith(d.getParentFile().getPath() + File.separator)) return true;
+        return p.matches("/storage/[^/]+/Android/data/" + java.util.regex.Pattern.quote(c.getPackageName()) + "/.*");
     }
 
     /**
@@ -159,7 +171,21 @@ final class GameFolders {
         if (!dir.isDirectory()) throw new IOException("That folder isn't there.");
         if (insideAppFolder(c, dir)) throw new IOException("Choose a folder outside the app's own Android folders.");
         if (!usableCustom(c, dir)) throw new IOException("That folder can't be used. Choose another.");
+        File current = gamesDir(c);
+        if (dir.equals(current)) return dir;
+        if (current != null && overlaps(dir, current))
+            throw new IOException("That folder is inside the folder your games are in, or holds it. Choose another.");
+        if (holdsGames(dir))
+            throw new IOException("That folder already has a pikachu or eevee folder. Choose an empty folder or a new one.");
         return dir;
+    }
+
+    /** Whether a folder has a game's, the staging's or an old install's folder (what a move there would take over). */
+    private static boolean holdsGames(File dir) {
+        String[] names = dir.list();
+        if (names == null) return true;
+        for (String n : names) if (n.equals(STAGING) || n.startsWith(OLD) || n.equals(TITLES[0]) || n.equals(TITLES[1])) return true;
+        return false;
     }
 
     /** The places the games can live: the mounted volumes (the device's own storage, any SD card) and the custom folder. */
@@ -202,12 +228,17 @@ final class GameFolders {
     /** Remembers the games root (the caller checks that no setup is running and nothing is installed). */
     static boolean setGamesDir(Context c, File games) { return writeRoot(c, STORAGE_FILE, games); }
 
-    private static boolean writeRoot(Context c, String name, File games) {
+    private static boolean writeRoot(Context c, String name, File games) { return writeMarker(c, name, games, new ArrayList<>()); }
+
+    /** The root's path on the first line, then one line per note (a title this move installed). */
+    private static boolean writeMarker(Context c, String name, File games, List<String> notes) {
         File dir = c.getFilesDir(), store = new File(dir, name), tmp = null;
+        StringBuilder text = new StringBuilder(games.getPath());
+        for (String n : notes) text.append('\n').append(n);
         try {
             tmp = File.createTempFile(name, ".tmp", dir);
             try (FileOutputStream o = new FileOutputStream(tmp)) {
-                o.write(games.getPath().getBytes(StandardCharsets.UTF_8));
+                o.write(text.toString().getBytes(StandardCharsets.UTF_8));
                 o.getFD().sync();
             }
             if (tmp.renameTo(store)) return true;
@@ -222,11 +253,30 @@ final class GameFolders {
         File f = new File(c.getFilesDir(), name);
         if (!f.isFile() || f.length() > 4096) return null;
         try {
-            String path = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+            String path = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\n", 2)[0].trim();
             return path.isEmpty() ? null : new File(path);
         } catch (IOException e) {
             return null;
         }
+    }
+
+    private static List<String> readNotes(Context c, String name) {
+        List<String> notes = new ArrayList<>();
+        File f = new File(c.getFilesDir(), name);
+        if (!f.isFile() || f.length() > 4096) return notes;
+        try {
+            String[] lines = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\n");
+            for (int i = 1; i < lines.length; i++) if (!lines[i].trim().isEmpty()) notes.add(lines[i].trim());
+        } catch (IOException e) {
+            android.util.Log.w("LGPE", "storage: " + e);
+        }
+        return notes;
+    }
+
+    /** Whether two folders are the same, or one is inside the other (canonical paths). */
+    static boolean overlaps(File a, File b) throws IOException {
+        String pa = a.getCanonicalPath() + File.separator, pb = b.getCanonicalPath() + File.separator;
+        return pa.startsWith(pb) || pb.startsWith(pa);
     }
 
     /** The titles installed in a games root (a folder with the game's files; one that only needs its code built counts). */
@@ -247,14 +297,17 @@ final class GameFolders {
      * free-space call can't tell, so a file of that size is made and removed again; an IOException says it can't be.
      */
     static void checkLargeFiles(File games) throws IOException {
-        File probe = new File(games, ".probe");
-        try (RandomAccessFile f = new RandomAccessFile(probe, "rw")) {
-            f.setLength(4L << 30);
+        File probe = null;
+        try {
+            probe = File.createTempFile(".probe", null, games);  // (its own name: nothing of the player's is overwritten)
+            try (RandomAccessFile f = new RandomAccessFile(probe, "rw")) {
+                f.setLength(4L << 30);
+            }
         } catch (IOException e) {
             throw new IOException("This SD card can't hold the game's 4.5 GB data file. Format it as exFAT, or set up on "
                                   + "internal storage.", e);
         } finally {
-            probe.delete();
+            if (probe != null) probe.delete();
         }
     }
 
@@ -335,10 +388,30 @@ final class GameFolders {
     /**
      * Step 0 of a move: files/game_storage.new names the target root, before anything is copied there. While
      * game_storage still names the old root, the copy on the target is an interrupted move's: finishPendingDelete()
-     * removes it.
+     * removes it (.setup and the titles markInstalled() noted).
      */
     static void markMove(Context c, File target) throws IOException {
-        if (!writeRoot(c, MOVING_FILE, target)) throw new IOException("Can't write the storage setting.");
+        if (!writeMarker(c, MOVING_FILE, target, customNote(c, target))) throw new IOException("Can't write the storage setting.");
+    }
+
+    /** The "custom" note: the root is a custom folder that passed the checks of pickedFolder() as the move started. */
+    private static List<String> customNote(Context c, File root) {
+        List<String> notes = new ArrayList<>();
+        if (usableCustom(c, root)) notes.add(CUSTOM);
+        return notes;
+    }
+
+    /** Notes in game_storage.new that this move is about to create the title's folder on the target. */
+    static void markInstalled(Context c, String title) throws IOException {
+        File target = readRoot(c, MOVING_FILE);
+        List<String> notes = readNotes(c, MOVING_FILE);
+        if (target == null || !writeMarker(c, MOVING_FILE, target, addTo(notes, title)))
+            throw new IOException("Can't write the storage setting.");
+    }
+
+    private static List<String> addTo(List<String> list, String item) {
+        if (!list.contains(item)) list.add(item);
+        return list;
     }
 
     /**
@@ -346,26 +419,28 @@ final class GameFolders {
      * game_storage.new goes. Until the setting is written the old root is the active one and stays whole.
      */
     static void commitMove(Context c, File from, File target) throws IOException {
-        if (!writeRoot(c, MOVED_FILE, from)) throw new IOException("Can't write the storage setting.");
+        if (!writeMarker(c, MOVED_FILE, from, customNote(c, from))) throw new IOException("Can't write the storage setting.");
         if (!setGamesDir(c, target)) throw new IOException("Can't write the storage setting.");
         new File(c.getFilesDir(), MOVING_FILE).delete();
     }
 
     /**
      * What an interrupted move left (the caller checks that no setup is running): with game_storage.new, a copy on the
-     * target while the old root is still the chosen one (its .setup and the titles the old root also holds are
-     * deleted); with game_storage.old, the old root's titles and .setup after the setting moved to the new root. A
+     * target while the old root is still the chosen one (its .setup and the titles the move noted are deleted, no
+     * other); with game_storage.old, the old root's titles and .setup after the setting moved to the new root. A
      * marker stays while the folders it is about can't be reached (the card is out), and when a delete fails.
      */
     static void finishPendingDelete(Context c) {
         File active = gamesDir(c);
         if (active == null) return;
         File moving = readRoot(c, MOVING_FILE);
-        if (moving != null && available(c, moving)) {
+        if (moving != null && !trusted(c, MOVING_FILE, moving) && foreign(c, MOVING_FILE, moving)) dropMarker(c, MOVING_FILE, moving);
+        else if (moving != null && trusted(c, MOVING_FILE, moving)) {
             try {
                 if (!moving.equals(active)) {
                     deleteTree(c, new File(moving, STAGING));
-                    for (String t : TITLES) if (new File(active, t).exists()) deleteTree(c, new File(moving, t));
+                    List<String> noted = readNotes(c, MOVING_FILE);
+                    for (String t : TITLES) if (noted.contains(t)) deleteTree(c, new File(moving, t));
                 }
                 new File(c.getFilesDir(), MOVING_FILE).delete();
             } catch (IOException e) {
@@ -373,7 +448,9 @@ final class GameFolders {
             }
         }
         File moved = readRoot(c, MOVED_FILE);
-        if (moved != null && (moved.equals(active) || available(c, moved))) {
+        if (moved != null && !moved.equals(active) && !trusted(c, MOVED_FILE, moved) && foreign(c, MOVED_FILE, moved))
+            dropMarker(c, MOVED_FILE, moved);
+        else if (moved != null && (moved.equals(active) || trusted(c, MOVED_FILE, moved))) {
             try {
                 if (!moved.equals(active)) {
                     deleteTree(c, new File(moved, STAGING));
@@ -384,6 +461,22 @@ final class GameFolders {
                 android.util.Log.w("LGPE", "storage: " + e);
             }
         }
+    }
+
+    /** Whether a marker's root is one of the volumes' games folders, or a custom folder the marker says was checked. */
+    private static boolean trusted(Context c, String marker, File root) {
+        for (Candidate k : candidates(c)) if (k.games.equals(root)) return true;
+        return readNotes(c, marker).contains(CUSTOM) && usableCustom(c, root);
+    }
+
+    /** Whether a marker's root can never be one of ours: not in the app's folder on a volume, and not noted as custom. */
+    private static boolean foreign(Context c, String marker, File root) {
+        return !underAppData(c, root) && !readNotes(c, marker).contains(CUSTOM);
+    }
+
+    private static void dropMarker(Context c, String marker, File root) {
+        android.util.Log.w("LGPE", "storage: dropped " + marker + ", it names " + root + " (not a games folder)");
+        new File(c.getFilesDir(), marker).delete();
     }
 
     /** Puts the finished setup in place of the title's folder (see the class comment). */
@@ -412,8 +505,12 @@ final class GameFolders {
 
     private static List<File> customRoots(Context c) {
         List<File> list = new ArrayList<>();
-        for (File f : new File[] {customRoot(c), readRoot(c, MOVING_FILE), readRoot(c, MOVED_FILE)})
-            if (f != null && usableCustom(c, f)) list.add(f);
+        File stored = customRoot(c);
+        if (stored != null) list.add(stored);
+        for (String marker : new String[] {MOVING_FILE, MOVED_FILE}) {
+            File f = readRoot(c, marker);
+            if (f != null && readNotes(c, marker).contains(CUSTOM) && usableCustom(c, f)) list.add(f);
+        }
         return list;
     }
 
@@ -430,7 +527,8 @@ final class GameFolders {
     /**
      * Deletes a folder of the app's own (the games, the setup kit), links not followed. Refuses anything outside the
      * app's storage: its internal files, its folder on each volume, and, in the custom games root (the stored one, or
-     * the one a move is to or from), only <root>/<title>, <root>/.setup and <root>/.old-*: never the root itself.
+     * the one a move's marker names as checked custom), only <root>/<title>, <root>/.setup and <root>/.old-*: never
+     * the root itself.
      */
     static void deleteTree(Context c, File dir) throws IOException {
         if (!Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) return;

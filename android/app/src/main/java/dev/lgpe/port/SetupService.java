@@ -256,6 +256,8 @@ public final class SetupService extends Service {
     private void moveGames(File from, File target) throws IOException, Stopped {
         try {
             if (target.equals(from)) throw new IOException("The games are there already.");
+            if (GameFolders.overlaps(target, from))
+                throw new IOException("The new folder can't be inside the games' folder or hold it.");
             if (!GameFolders.available(this, target)) throw new IOException("That storage isn't available.");
             List<String> titles = GameFolders.installed(from);
             if (titles.isEmpty()) throw new IOException("No game is installed.");
@@ -282,6 +284,7 @@ public final class SetupService extends Service {
                     total > 0 ? 0.95f * done[0] / total : 0);
                 GameFolders.deleteTree(this, staging);
                 copyTitle(new File(from, t).toPath(), staging.toPath(), done, total);
+                GameFolders.markInstalled(this, t);
                 GameFolders.install(this, target, staging, t);
             }
             say(SetupStatus.PREPARING, "Finishing…", 0.95f);

@@ -285,6 +285,7 @@ public final class SetupActivity extends Activity {
                 break;
             case DONE: {
                 SetupStatus s = SetupStatus.read(this);
+                markSeen();   // (shown once: leaving any way at all, the screen is not offered again)
                 if ("move".equals(s.mode)) {
                     heading.setText("Game storage");
                     column.addView(text(s.message, 22, true), margins(dp(18), dp(6)));
@@ -301,6 +302,7 @@ public final class SetupActivity extends Activity {
             }
             case FAILED: {
                 SetupStatus s = SetupStatus.read(this);
+                markSeen();
                 String why = s.died() ? "The setup stopped unexpectedly (the system may have closed it)."
                            : s.message.isEmpty() ? "The setup failed." : s.message;
                 column.addView(text(s.state == SetupStatus.FAIL_STOPPED ? "Setup stopped" : "Setup failed", 22, true),
@@ -362,6 +364,7 @@ public final class SetupActivity extends Activity {
         else {
             storageMessage = "Your games will be set up on " + label + ".";
             if (current != null) new Thread(() -> {  // (a setup that didn't finish left its work folder on the old root)
+                if (SetupStatus.read(this).alive()) return;  // (one that started since is using it)
                 try { GameFolders.deleteTree(this, new java.io.File(current, GameFolders.STAGING)); } catch (java.io.IOException e) {
                     android.util.Log.w("LGPE", "storage: " + e);
                 }
