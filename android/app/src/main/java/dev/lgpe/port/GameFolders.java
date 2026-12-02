@@ -53,6 +53,7 @@ final class GameFolders {
     static final String[] TITLES = {"pikachu", "eevee"};
     static final String STAGING = ".setup";
     private static final String OLD = ".old-";
+    private static final String LARGE_FILES_OK = ".large-files-ok";
 
     private static final String CUSTOM = "custom";
     private static final String STORAGE_FILE = "game_storage", MOVING_FILE = "game_storage.new", MOVED_FILE = "game_storage.old";
@@ -295,8 +296,14 @@ final class GameFolders {
     /**
      * Checks that the file system under the games root takes the game's data file (over 4 GiB: FAT32 does not). The
      * free-space call can't tell, so a file of that size is made and removed again; an IOException says it can't be.
+     * That takes over a minute on exFAT (no sparse files: the file is written out), so a root that passed has a small
+     * .large-files-ok file written in it and is not probed again. A reformatted card has a new volume id, so a new
+     * root path: the marker cannot outlive the file system it vouches for. The marker is no title, .setup or .old-*,
+     * so neither deleteTree() nor the custom folder's emptiness check touches it.
      */
     static void checkLargeFiles(File games) throws IOException {
+        File passed = new File(games, LARGE_FILES_OK);
+        if (passed.exists()) return;
         File probe = null;
         try {
             probe = File.createTempFile(".probe", null, games);  // (its own name: nothing of the player's is overwritten)
@@ -309,6 +316,9 @@ final class GameFolders {
         } finally {
             if (probe != null) probe.delete();
         }
+        try {
+            passed.createNewFile();
+        } catch (IOException ignored) { }  // (the next setup probes again; this one passed)
     }
 
     /** A name for the games root in messages: the volume's, or the path. */
