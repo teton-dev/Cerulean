@@ -91,8 +91,7 @@ final class GameFolders {
     }
 
     /** An install that stopped between its two renames: the previous game goes back under its name. */
-    static void recover(Context c) {
-        File games = gamesDir(c);
+    static void recover(Context c, File games) {
         if (games == null) return;
         for (String t : TITLES) {
             File target = new File(games, t), old = new File(games, OLD + t);
@@ -102,9 +101,7 @@ final class GameFolders {
     }
 
     /** Puts the finished setup in place of the title's folder (see the class comment). */
-    static void install(Context c, File staging, String title) throws IOException {
-        File games = gamesDir(c);
-        if (games == null) throw new IOException("Game storage is unavailable.");
+    static void install(Context c, File games, File staging, String title) throws IOException {
         File target = new File(games, title), old = new File(games, OLD + title);
         if (old.exists()) deleteTree(c, old);  // (an earlier install's, finished but not cleaned)
         boolean hadOld = target.exists();

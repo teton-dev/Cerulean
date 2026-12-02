@@ -102,9 +102,9 @@ public final class SetupService extends Service {
         ticker.start();
         File staging = null;
         try {
-            GameFolders.recover(this);
-            File games = GameFolders.gamesDir(this);
+            File games = GameFolders.gamesDir(this);  // (resolved once: the whole run keeps this root)
             if (games == null) throw new IOException("The game storage is unavailable.");
+            GameFolders.recover(this, games);
             if (!games.isDirectory() && !games.mkdirs()) throw new IOException("Can't create " + games);
             boolean rebuild = "update".equals(mode);
             File installed = rebuild ? new File(games, title) : null;
@@ -149,7 +149,7 @@ public final class SetupService extends Service {
                 String key = GameFolders.titleKey(nativeGame(new File(staging, "exefs").getPath()));
                 if (key == null) throw new IOException("The game files aren't Let's Go, Pikachu! or Eevee!.");
                 say(SetupStatus.PREPARING, "Installing…", 1);
-                GameFolders.install(this, staging, key);
+                GameFolders.install(this, games, staging, key);
                 staging = null;
                 status.title = key;
             }

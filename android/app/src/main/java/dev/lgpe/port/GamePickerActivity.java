@@ -129,7 +129,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         super.onResume();
         fullscreen();
         games = GameFolders.gamesDir(this);
-        if (!SetupStatus.read(this).alive()) GameFolders.recover(this);  // (never between a running install's renames)
+        if (!SetupStatus.read(this).alive()) GameFolders.recover(this, games);  // (never between a running install's renames)
         picker.setBusy(importing);
         if (games == null) picker.setMessage("Game storage is unavailable.");
         refresh();
