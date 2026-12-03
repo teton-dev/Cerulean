@@ -67,7 +67,7 @@ public final class GameActivity extends SDLActivity {
 
     private boolean isPikachu() {
         String data = getIntent().getStringExtra("gameData");
-        return data != null && data.toLowerCase(java.util.Locale.ROOT).contains("pikachu");
+        return data != null && new java.io.File(data).getName().equals("pikachu");  // (the folder's own name)
     }
 
     private void pickMod() { pickZip(PICK_MOD); }

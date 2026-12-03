@@ -12,7 +12,9 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Environment;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
@@ -40,13 +42,19 @@ import java.util.Locale;
  * SetupStatus and can be left and reopened at any time), then Play or what went wrong (with the log to save).
  * In the picker's colours, big focusable buttons: the d-pad moves, A chooses, B goes back; touch works the same.
  *
+ * Storage (GameFolders): where the games are kept is chosen here too, on its own screen. With titles installed a
+ * change is a move of them (SetupService "move"), shown like any setup; with none it only changes the setting. With
+ * the storage not available the game-source buttons are hidden: only Storage, Save data and Back remain. The last
+ * choice, "Custom folder…", asks for All files access (the system's own screen), then for the folder (the tree
+ * picker; GameFolders.pickedFolder maps it to a path).
+ *
  * Extras: "title" (pikachu / eevee: the slice picked), "update" (an installed game to bring up to date).
  */
 public final class SetupActivity extends Activity {
     static final String EXTRA_TITLE = "title", EXTRA_UPDATE = "update";
     private static final int PICK_PACKAGE = 1, PICK_KEYS = 2, PICK_TITLE_KEYS = 3, PICK_FOLDER = 4, PICK_PC = 5,
-                             EXPORT_SAVE = 6, IMPORT_SAVE = 7;
-    private enum Screen { CHOOSE, PACKAGE, FOLDER, UPDATE, SAVES, MODS, RUNNING, DONE, FAILED }
+                             EXPORT_SAVE = 6, IMPORT_SAVE = 7, ALL_FILES = 8, PICK_CUSTOM = 9;
+    private enum Screen { CHOOSE, PACKAGE, FOLDER, UPDATE, SAVES, MODS, STORAGE, CONFIRM_MOVE, RUNNING, DONE, FAILED }
 
     private Screen screen;
     private String title;  // pikachu / eevee
@@ -56,6 +64,10 @@ public final class SetupActivity extends Activity {
     private Screen modsFrom = Screen.CHOOSE;   // where "Mods" was opened
     private String modsMessage;  // why the last change of the mods didn't happen
     private String saveMessage;  // the last export's or import's result
+    private Screen storageFrom = Screen.CHOOSE;  // where "Storage" was opened
+    private String storageMessage;  // why a storage change was refused, or what it did
+    private java.io.File moveTarget;  // the games root the player is asked to move the games to
+    private boolean customPending;  // "Custom folder" waits for the All files access screen to come back
     private LinearLayout column;
     private TextView heading, banner, stepText, detail;
     private ProgressBar bar;
@@ -143,7 +155,7 @@ public final class SetupActivity extends Activity {
         column.removeAllViews();
         stepText = detail = null;
         bar = null;
-        heading = text(name(title), 30, true);
+        heading = text(next == Screen.STORAGE || next == Screen.CONFIRM_MOVE ? "Game storage" : name(title), 30, true);
         column.addView(heading);
         banner = text("This device has an Arm Mali GPU. Mali support is preliminary: expect bugs. You can still set "
                       + "it up and play.", 15, false);
@@ -153,15 +165,27 @@ public final class SetupActivity extends Activity {
         column.addView(banner, margins(0, dp(14)));
         View first = null;
         switch (next) {
-            case CHOOSE:
-                column.addView(text("Where is your game?", 18, false), margins(dp(10), dp(6)));
-                first = button("Game file (XCI or NSP)", "Your own dump, with your console's prod.keys", v -> show(Screen.PACKAGE));
-                button("Extracted folder", "A folder with exefs and romfs (or romfs.bin)", v -> pickFolder(false));
-                button("PC package", "A folder made by the Cerulean PC tool", v -> pickFolder(true));
+            case CHOOSE: {
+                boolean away = GameFolders.gamesDir(this) == null;
+                if (away) {
+                    column.addView(text(GameFolders.needsAllFilesAccess(this)
+                                        ? "Cerulean needs All files access to use your folder. Allow it, or choose another "
+                                          + "storage location."
+                                        : "The storage with your games isn't available. Insert the SD card, or choose another "
+                                          + "storage location.", 18, false), margins(dp(10), dp(6)));
+                } else {
+                    column.addView(text("Where is your game?", 18, false), margins(dp(10), dp(6)));
+                    first = button("Game file (XCI or NSP)", "Your own dump, with your console's prod.keys", v -> show(Screen.PACKAGE));
+                    button("Extracted folder", "A folder with exefs and romfs (or romfs.bin)", v -> pickFolder(false));
+                    button("PC package", "A folder made by the Cerulean PC tool", v -> pickFolder(true));
+                }
                 button("Save data", "Export or import your save", v -> showSaves());
                 modsButton();
+                Button store = button("Storage", storageSubtitle(), v -> showStorage());
+                if (away) first = store;
                 button("Back", null, v -> leave());
                 break;
+            }
             case PACKAGE:
                 column.addView(text("Your game file and keys stay on this device. The keys are only read during the setup.",
                                     15, false), margins(dp(6), dp(6)));
@@ -188,6 +212,7 @@ public final class SetupActivity extends Activity {
                 button("Set up from scratch", null, v -> show(Screen.CHOOSE));
                 button("Save data", "Export or import your save", v -> showSaves());
                 modsButton();
+                button("Storage", storageSubtitle(), v -> showStorage());
                 button("Back", null, v -> leave());
                 break;
             case MODS: {
@@ -205,6 +230,28 @@ public final class SetupActivity extends Activity {
                 if (first == null) first = back;
                 break;
             }
+            case STORAGE: {
+                java.io.File current = GameFolders.gamesDir(this);
+                column.addView(text(current != null ? "Where the games are kept"
+                                    : GameFolders.needsAllFilesAccess(this) ? "Cerulean needs All files access to use your folder"
+                                    : "The storage with your games isn't available", 18, false), margins(dp(10), dp(6)));
+                if (storageMessage != null) column.addView(text(storageMessage, 16, true), margins(dp(4), dp(8)));
+                for (GameFolders.Candidate k : GameFolders.candidates(this)) {
+                    boolean here = k.games.equals(current);
+                    Button b = button(k.custom ? "Custom folder" : k.label, (here ? "In use · " : "")
+                                      + (k.custom ? k.label + " · " : "") + free(k.freeBytes), v -> chooseStorage(k.games, k.label));
+                    if (first == null || here) first = b;
+                }
+                button("Custom folder…", "Needs All files access. Games here stay after uninstalling.", v -> chooseCustom());
+                button("Back", null, v -> show(storageFrom));
+                break;
+            }
+            case CONFIRM_MOVE:
+                column.addView(text("Move your games to " + GameFolders.label(this, moveTarget) + "? This takes a few "
+                                    + "minutes. Your saves stay where they are.", 18, false), margins(dp(10), dp(6)));
+                first = button("Move", "Keep the device charging", v -> moveGames());
+                button("Cancel", null, v -> show(Screen.STORAGE));
+                break;
             case SAVES: {
                 boolean exists = SaveTransfer.file(this, title).isFile();
                 String mod = SaveTransfer.saveMod(this);
@@ -228,14 +275,23 @@ public final class SetupActivity extends Activity {
                 column.addView(bar, margins(dp(6), dp(6)));
                 detail = text("", 15, false);
                 column.addView(detail, margins(dp(4), dp(10)));
-                column.addView(text("You can switch to other apps meanwhile; keep the device charging. The game opens "
-                                    + "when it's done.", 14, false), margins(dp(4), dp(14)));
+                boolean moving = "move".equals(SetupStatus.read(this).mode);
+                if (moving) heading.setText("Game storage");
+                column.addView(text("You can switch to other apps meanwhile; keep the device charging."
+                                    + (moving ? "" : " The game opens when it's done."), 14, false), margins(dp(4), dp(14)));
                 first = button("Cancel", null, v -> confirmCancel());
                 button("Back", "The setup goes on", v -> leave());
                 poll();
                 break;
             case DONE: {
                 SetupStatus s = SetupStatus.read(this);
+                markSeen();   // (shown once: leaving any way at all, the screen is not offered again)
+                if ("move".equals(s.mode)) {
+                    heading.setText("Game storage");
+                    column.addView(text(s.message, 22, true), margins(dp(18), dp(6)));
+                    first = button("Back to the games", null, v -> leave());
+                    break;
+                }
                 if (!s.title.isEmpty()) title = s.title;
                 heading.setText(name(title));
                 column.addView(text("Ready to play!", 22, true), margins(dp(18), dp(6)));
@@ -246,6 +302,7 @@ public final class SetupActivity extends Activity {
             }
             case FAILED: {
                 SetupStatus s = SetupStatus.read(this);
+                markSeen();
                 String why = s.died() ? "The setup stopped unexpectedly (the system may have closed it)."
                            : s.message.isEmpty() ? "The setup failed." : s.message;
                 column.addView(text(s.state == SetupStatus.FAIL_STOPPED ? "Setup stopped" : "Setup failed", 22, true),
@@ -274,6 +331,91 @@ public final class SetupActivity extends Activity {
         if (detail != null)
             detail.setText(String.format(Locale.ROOT, "%d%%  ·  %d min so far", (int) (s.progress * 100), minutes));
         handler.postDelayed(poll, 500);
+    }
+
+    // ------------------------------------------------------------------ storage (GameFolders)
+    private static String free(long bytes) { return String.format(Locale.ROOT, "%.1f GB free", bytes / 1e9); }
+
+    /** The button's second line: where the games are, and the room there. */
+    private String storageSubtitle() {
+        java.io.File games = GameFolders.gamesDir(this);
+        if (games == null) return "Storage not available";
+        for (GameFolders.Candidate k : GameFolders.candidates(this)) if (k.games.equals(games)) return k.label + " · " + free(k.freeBytes);
+        return GameFolders.label(this, games);
+    }
+
+    private void showStorage() {
+        storageFrom = screen;
+        storageMessage = null;
+        show(Screen.STORAGE);
+    }
+
+    /** Refuses while a setup runs or the game does (it holds its files open); else a move, or just the setting. */
+    private void chooseStorage(java.io.File target, String label) {
+        java.io.File current = GameFolders.gamesDir(this);
+        storageMessage = busyMessage();
+        if (storageMessage != null) { show(Screen.STORAGE); return; }
+        if (target.equals(current)) storageMessage = "Your games are kept on " + label + " already.";
+        else if (current != null && !GameFolders.installed(current).isEmpty()) {
+            moveTarget = target;
+            show(Screen.CONFIRM_MOVE);
+            return;
+        } else if (!GameFolders.setGamesDir(this, target)) storageMessage = "The choice couldn't be saved.";
+        else {
+            storageMessage = "Your games will be set up on " + label + ".";
+            if (current != null) new Thread(() -> {  // (a setup that didn't finish left its work folder on the old root)
+                if (SetupStatus.read(this).alive()) return;  // (one that started since is using it)
+                try { GameFolders.deleteTree(this, new java.io.File(current, GameFolders.STAGING)); } catch (java.io.IOException e) {
+                    android.util.Log.w("LGPE", "storage: " + e);
+                }
+            }, "lgpe-storage").start();
+        }
+        show(Screen.STORAGE);
+    }
+
+    private String busyMessage() {
+        if (SetupStatus.read(this).alive()) return "A setup is running. Wait for it to finish.";
+        if (SetupStatus.gameRunning(this)) return "Close the game first.";
+        return null;
+    }
+
+    /** "Custom folder…": All files access first (the system's screen for this app), then the folder to use. */
+    private void chooseCustom() {
+        storageMessage = busyMessage();
+        if (storageMessage == null && !Environment.isExternalStorageManager()) {
+            customPending = true;
+            try {
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                  Uri.parse("package:" + getPackageName())), ALL_FILES);
+                return;
+            } catch (android.content.ActivityNotFoundException e) {
+                customPending = false;
+                storageMessage = "This device has no screen to allow All files access.";
+            }
+        } else if (storageMessage == null) {
+            pickCustomFolder();
+            return;
+        }
+        show(Screen.STORAGE);
+    }
+
+    private void pickCustomFolder() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_CUSTOM);
+        } catch (android.content.ActivityNotFoundException e) {
+            storageMessage = "No file picker on this device.";
+            show(Screen.STORAGE);
+        }
+    }
+
+    private void moveGames() {
+        java.io.File current = GameFolders.gamesDir(this);
+        if (SetupStatus.read(this).alive()) storageMessage = "A setup is running. Wait for it to finish.";
+        else if (SetupStatus.gameRunning(this)) storageMessage = "Close the game first.";
+        else if (current == null || moveTarget == null || !GameFolders.available(this, moveTarget))
+            storageMessage = "That storage isn't available.";
+        else { start("move"); return; }
+        show(Screen.STORAGE);
     }
 
     // ------------------------------------------------------------------ save data (SaveTransfer)
@@ -392,8 +534,26 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == ALL_FILES) {  // (no result code: the player just comes back from the system's screen)
+            screen = Screen.STORAGE;
+            boolean ask = customPending && Environment.isExternalStorageManager();
+            customPending = false;
+            if (ask) pickCustomFolder();
+            else storageMessage = "Cerulean needs All files access to use your folder.";
+            return;
+        }
         Uri u = result == RESULT_OK && data != null ? data.getData() : null;
         if (u == null) return;
+        if (code == PICK_CUSTOM) {  // (read at once: no lasting permission, the path is used)
+            screen = Screen.STORAGE;
+            try {
+                java.io.File folder = GameFolders.pickedFolder(this, u);
+                chooseStorage(folder, folder.getPath());
+            } catch (java.io.IOException e) {
+                storageMessage = e.getMessage();
+            }
+            return;
+        }
         if (code == EXPORT_SAVE || code == IMPORT_SAVE) {  // (read or written at once: no lasting permission)
             screen = Screen.SAVES;
             saveMessage = null;
@@ -429,8 +589,11 @@ public final class SetupActivity extends Activity {
             getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("asked_notifications", true).apply();
             requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, 0);  // (its progress there)
         }
+        boolean move = "move".equals(mode);  // (not for a title: its status has none)
         Intent i = new Intent(this, SetupService.class).setAction(SetupService.ACTION_START)
-            .putExtra(SetupService.EXTRA_MODE, mode).putExtra(SetupService.EXTRA_TITLE, title);
+            .putExtra(SetupService.EXTRA_MODE, mode);
+        if (move) i.putExtra(SetupService.EXTRA_TARGET, moveTarget.getPath());
+        else i.putExtra(SetupService.EXTRA_TITLE, title);
         if ("package".equals(mode)) {
             i.putExtra(SetupService.EXTRA_PACKAGE, pkg.toString()).putExtra(SetupService.EXTRA_KEYS, keys.toString());
             if (titleKeys != null) i.putExtra(SetupService.EXTRA_TITLE_KEYS, titleKeys.toString());
@@ -443,7 +606,7 @@ public final class SetupActivity extends Activity {
         s.seen = false;
         s.started = s.heartbeat = System.currentTimeMillis();
         s.state = SetupStatus.PREPARING;
-        s.title = title;
+        s.title = move ? "" : title;
         s.mode = mode;
         s.write(this);
         startForegroundService(i);
@@ -489,6 +652,8 @@ public final class SetupActivity extends Activity {
             case PACKAGE: case FOLDER: show(Screen.CHOOSE); break;
             case SAVES: show(savesFrom); break;
             case MODS: show(modsFrom); break;
+            case STORAGE: show(storageFrom); break;
+            case CONFIRM_MOVE: show(Screen.STORAGE); break;
             default: leave();
         }
     }

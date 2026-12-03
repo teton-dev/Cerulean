@@ -22,8 +22,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 /**
- * The launcher: the game picker (GamePickerView) over the whole screen. A game is files/games/<pikachu|eevee> on the
- * app's external storage (GameFolders: exefs/, romfs.bin and lasgame.so built for this app's game library id), set up
+ * The launcher: the game picker (GamePickerView) over the whole screen. A game is <pikachu|eevee> in the games root the
+ * player chose, the device's or an SD card (GameFolders: exefs/, romfs.bin and lasgame.so built for this app's game library id), set up
  * on the device from the player's own files (SetupActivity, SetupService). The chosen one's library is staged into the
  * code cache and the game runs in GameActivity (its own process), in this task: the picker closes as it starts, so
  * the app is one screen in the recent apps, and launching it again while the game runs returns to the game.
@@ -46,7 +46,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final int PICK_DRIVER = 0x4347;
     private volatile VulkanCheck.Result vk;  // the driver check's latest answer (null: still running)
-    private boolean importing;
+    private boolean importing, storageMessage;  // (storageMessage: the picker says the games' storage is out)
     private final Runnable refresh = this::refresh;
 
     @Override
@@ -129,9 +129,25 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         super.onResume();
         fullscreen();
         games = GameFolders.gamesDir(this);
-        if (!SetupStatus.read(this).alive()) GameFolders.recover(this);  // (never between a running install's renames)
+        if (!SetupStatus.read(this).alive()) {  // (never between a running install's renames)
+            GameFolders.recover(this, games);
+            staging.execute(() -> {  // (deleting a move's leftovers takes a while)
+                GameFolders.finishPendingDelete(this);
+                runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) refresh(); });
+            });
+        }
         picker.setBusy(importing);
-        if (games == null) picker.setMessage("Game storage is unavailable.");
+        if (games == null) {
+            picker.setMessage(GameFolders.needsAllFilesAccess(this)
+                              ? "Cerulean needs All files access to use your folder. Allow it, or choose another storage "
+                                + "location (X, then Storage)."
+                              : "The storage with your games isn't available. Insert the SD card, or choose another storage "
+                                + "location (X, then Storage).");
+            storageMessage = true;
+        } else if (storageMessage) {
+            picker.setMessage(null);
+            storageMessage = false;
+        }
         refresh();
         picker.requestFocus();
         if (playWhenShown != null) {
@@ -158,7 +174,8 @@ public final class GamePickerActivity extends Activity implements GamePickerView
         for (GamePickerView.Entry e : entries) {
             GameFolders.State st = games != null ? GameFolders.state(new File(games, e.key)) : GameFolders.State.MISSING;
             e.installed = st == GameFolders.State.READY;
-            if (running && e.key.equals(setup.title))
+            if (games == null) e.subtitle = "Storage not available";
+            else if (running && e.key.equals(setup.title))
                 e.subtitle = String.format(Locale.ROOT, "Setting up… %d%%", (int) (setup.progress * 100));
             else if (st == GameFolders.State.MISSING) e.subtitle = "Not set up: press to set it up";
             else if (st == GameFolders.State.NEEDS_BUILD) e.subtitle = "Needs an update for this version";
@@ -205,19 +222,10 @@ public final class GamePickerActivity extends Activity implements GamePickerView
             .show();
     }
 
-    /** Whether the game's process runs (the driver setting is its to write then: GpuDrivers.choose). */
-    private boolean gameRunning() {
-        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
-        java.util.List<android.app.ActivityManager.RunningAppProcessInfo> ps = am != null ? am.getRunningAppProcesses() : null;
-        if (ps != null) for (android.app.ActivityManager.RunningAppProcessInfo pi : ps)
-            if ((getPackageName() + ":game").equals(pi.processName)) return true;
-        return false;
-    }
-
     @Override
     public void onDriver() {
         if (importing) return;
-        if (gameRunning()) {
+        if (SetupStatus.gameRunning(this)) {
             picker.setMessage("Close the game first:\nits driver is chosen when it starts (or use its sidebar).");
             return;
         }
@@ -245,7 +253,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
                 VulkanCheck.Result c = VulkanCheck.probe(this, r.id);
                 if (c.state == VulkanCheck.State.NOT_USABLE)
                     msg = r.name + " was imported, but it can't run the game\n(" + c.gpu + ", Vulkan " + c.at + "). The driver in use stays chosen.";
-                else if (gameRunning() || !GpuDrivers.choose(this, r.id))
+                else if (SetupStatus.gameRunning(this) || !GpuDrivers.choose(this, r.id))
                     msg = r.name + " was imported.\nChoose it in the game's sidebar (GPU DRIVER).";
                 else
                     msg = r.name + " was imported and is chosen for the next start."
@@ -266,7 +274,7 @@ public final class GamePickerActivity extends Activity implements GamePickerView
 
     @Override
     public void onChosen(GamePickerView.Entry e) {
-        if (games == null) return;
+        if (games == null) { onSetup(e); return; }  // (its screen offers the storage choice only)
         File game = new File(games, e.key);
         getSharedPreferences("picker", MODE_PRIVATE).edit().putString("last_game", e.key).apply();
         if (currentGame != null && game.getAbsolutePath().equals(currentGame.getStringExtra("gameData"))) {

@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- the game's rumble on the device's own motor (runtime/hle/rumble.c) -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- keeping the games in a folder the player chose (GameFolders custom root); asked for only when they pick it -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application android:label="Cerulean" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
                  android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <activity android:name=".GameActivity" android:exported="false" android:process=":game"
