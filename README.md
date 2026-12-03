@@ -60,13 +60,21 @@ You can also set the whole game to 30 fps in the sidebar, which uses less power.
 
 - **A sidebar** (press Back in game): 30/60 fps, Docked or Handheld profile, dynamic resolution, a frame rate counter
   (off by default), mods, GPU drivers and the diagnostic log.
-- **Mods:** import the Polished Pikachu or Enhanced Eevee ROM hack from the sidebar. It plays with its own save file.
+- **Vibration:** the game's rumble plays on your controller, or on the device's own motor when there is none. A
+  Nintendo Switch controller connected by USB gets full HD rumble. On devices whose motor can only switch on or off,
+  light rumble plays as short pulses. Turn it off with the sidebar's **Vibration** switch.
+- **Mods:** **Import a mod** in the sidebar takes a `.zip` with a `romfs` folder.
+  - **ROM hacks:** <a href="https://diovento.wordpress.com/lgpplgee/">Polished Pikachu and Enhanced Eevee</a>
+    are confirmed. A ROM hack plays with its own save file; others are unlikely to work at the moment.
+  - **Model and texture mods** (experimental): mods that only replace models or textures. Mods that change gameplay are
+    refused. They may crash, especially with Traditional Wild Battle or Catching on.
+  - **If a mod keeps the game from starting:** on the game picker, hold a game (or press X / Y), then **Mods**, to turn
+    all mods off or remove one.
 - **Save import and export:** on the game picker, hold a game (or press X / Y), then **Save data**. The file is the
   game's own `savedata.bin`. With a ROM hack on, it is that hack's save.
 - **GPU drivers:** import a Turnip driver package. A driver is native code, so only use ones you trust.
 - **Local wireless over Wi-Fi** (experimental): Online features don't work;
   **Mystery Gift can stay on "Connecting" until you restart the game.**
-- **ROM Hack Support** (experimental): <a href="https://diovento.wordpress.com/lgpplgee/">Polished Pikachu and Enhanced Eevee</a> confirmed; others unlikely to work at the moment.
 - **Shader preparation:** setup prepares many of the game's shaders ahead of time. Expect some pop-in and short
   stutters the first time you see something; they shrink from the second launch.
 
