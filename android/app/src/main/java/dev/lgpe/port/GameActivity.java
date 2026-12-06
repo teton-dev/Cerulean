@@ -1,7 +1,5 @@
 package dev.lgpe.port;
 
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import org.libsdl.app.SDLActivity;
 
@@ -232,11 +230,7 @@ public final class GameActivity extends SDLActivity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                              WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        WindowInsetsController controller = getWindow().getInsetsController();
-        if (controller != null) {
-            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            controller.hide(WindowInsets.Type.systemBars());
-        }
+        Immersive.hideSystemBars(getWindow());
     }
 
     // Native (runtime/hle/rumble.c, only from the SDL event loop's thread): the game's rumble on this device's own

@@ -264,7 +264,7 @@ final class Updater {
         try (PackageInstaller.Session session = installer.openSession(id)) {
             try (InputStream in = new FileInputStream(file);
                  OutputStream out = session.openWrite("cerulean.apk", 0, file.length())) {
-                in.transferTo(out);
+                Streams.copy(in, out);
                 session.fsync(out);
             }
             // (mutable: the installer adds the status to the intent)
@@ -319,7 +319,7 @@ final class Updater {
     private static String text(Context c, String address, int max) throws IOException {
         HttpURLConnection h = open(c, address);
         try (InputStream in = h.getInputStream()) {
-            byte[] data = in.readNBytes(max + 1);
+            byte[] data = Streams.readUpTo(in, max + 1);
             if (data.length > max) throw new IOException("Too large: over " + max + " bytes.");
             return new String(data, StandardCharsets.UTF_8);
         } finally {

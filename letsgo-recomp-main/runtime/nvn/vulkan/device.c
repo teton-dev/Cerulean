@@ -221,9 +221,20 @@ static bool pick_device(void) {
     LOG("[vk] using %s at Vulkan %u.%u%s\n", g_vk.props.deviceName, VK_API_VERSION_MAJOR(g_vk.api), VK_API_VERSION_MINOR(g_vk.api),
         g_vk.api < VK_API_VERSION_1_3 ? " (1.3's features from extensions)" : "");
     // which driver this is, by its own account (a custom driver's package name can say anything)
-    VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, .pNext = &sg};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+    // Guest shaders with SHFL / FSWZADD use subgroup shuffles in fragment and compute shaders (maxwell/translate.c), which
+    // Vulkan doesn't require. A warning, not a reason to refuse the driver: like shaderInt64 (missing on the RP6's Adreno
+    // 740, which runs the game), nothing yet shows a driver without them failing.
+    const VkSubgroupFeatureFlags sg_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT |
+                                          VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT;
+    const VkShaderStageFlags sg_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    LOG("[vk] subgroups: size %u, stages %#x, operations %#x%s\n", sg.subgroupSize, (unsigned)sg.supportedStages,
+        (unsigned)sg.supportedOperations,
+        (sg.supportedOperations & sg_ops) != sg_ops || (sg.supportedStages & sg_stages) != sg_stages
+            ? " - warning: no shuffles in fragment / compute shaders (guest SHFL)" : "");
     dp.driverInfo[strcspn(dp.driverInfo, "\r\n")] = 0;  // (Qualcomm's runs over several lines)
     uint32_t dv = g_vk.props.driverVersion;
     LOG("[vk] driver: %s (%s), id %d, version %#x, api %u.%u.%u, conformance %u.%u.%u.%u%s%s%s\n", dp.driverName, dp.driverInfo,

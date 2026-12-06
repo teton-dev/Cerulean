@@ -67,8 +67,10 @@ typedef struct {
     int frame_gen;        // frame generation: 0 off, FG_AUTO, 2 / 3 / 4 images per world frame (exec.c frame interpolation, any GPU)
     int fg_method;        // FG_RERENDER / FG_FLOW: how its in-between images are made (F12 advanced tab; live)
     bool deband;          // our debanding + dither pass at the end of post-processing (exec.c; LARECOMP_DEBAND overrides)
-    bool scene_interp;    // 60 fps mode: menus, battles, captures and cutscenes (the game's logic at 30) shown at the world's
-                          // rate with re-rendered in-between images (exec.c ip_enabled / ip_images); the world stays native
+    bool scene_interp;    // 60 fps mode: battles and captures when they are not at 60 natively (the game's logic at 30) shown at the
+                          // world's rate with re-rendered in-between images (exec.c ip_scene_fill); the world stays native
+    bool cutscene_interp; // 60 fps mode: cutscenes (the world stopped, no battle, capture or menu: logic and animation at the
+                          // game's 30) shown at the world's rate with the same in-between images (exec.c ip_scene_fill)
     float res_floor;      // dynamic resolution never goes below this share of the display's (0.5 .. 1; "resolution_floor" in percent)
     bool blur_quality;    // the game's downsample / blur / depth-of-field composite read better (runtime/nvn/vulkan/exec.c fx_patch_fs)
     bool ui2x;            // the interface textures at 2x when cache/ui2x.pak was made (start screen; runtime/ui2x.c)

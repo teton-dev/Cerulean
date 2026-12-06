@@ -23,6 +23,7 @@
 #include <unistd.h>
 #if defined(__ANDROID__)
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #endif
 
 #include "gamebuild.h"
@@ -384,23 +385,61 @@ static void ticket_keys(int fd, const PkgFile *files, int n, char *out, size_t o
     }
 }
 
-// An in-memory file (never on storage: keys), with the contents of fd (when >= 0) and then extra. -1 = failed.
+// The most a key file may hold (a few KB in practice): a bigger one is refused rather than read whole.
+static const size_t KEY_FILE_MAX = (size_t)8 << 20;
+
+// An anonymous, close-on-exec file the contents are written to (a memfd: hactool reads it with fstat and pread, as it
+// does on the desktop). The libc wrapper is Android 11's, and the runtime builds for Android 10: the kernel call is
+// there on the kernels Android 10 ships. Android 10's ashmem is not used: it can't be written with write().
+#if defined(__ANDROID__)
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U  // (linux/memfd.h)
+#endif
+static int anonymous_file(const char *name, size_t size) {
+    (void)size;  // (grows as it is written)
+    return (int)syscall(__NR_memfd_create, name, MFD_CLOEXEC);
+}
+#else
+static int anonymous_file(const char *name, size_t size) {
+    (void)size;  // (grows as it is written)
+    return memfd_create(name, MFD_CLOEXEC);
+}
+#endif
+
+// The whole of fd, from its start, into buf: false when a read fails or the file is max bytes or more.
+static bool read_all(int fd, uint8_t *buf, size_t max, size_t *len) {
+    *len = 0;
+    for (;;) {
+        if (*len == max) return false;
+        ssize_t got = pread(fd, buf + *len, max - *len, (off_t)*len);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) return false;
+        if (got == 0) return true;
+        *len += (size_t)got;
+    }
+}
+
+// An in-memory file (never on storage: keys), with the contents of fd (when >= 0), a newline, then extra. -1 = failed.
+// The contents are read first: the size is needed when the file is created.
 static int memory_file(const char *name, int fd, const char *extra) {
-    int m = memfd_create(name, MFD_CLOEXEC);
-    if (m < 0) return -1;
+    uint8_t *data = NULL;
+    size_t data_len = 0;
     bool ok = true;
     if (fd >= 0) {
-        uint8_t buf[1 << 14];
-        uint64_t at = 0;
-        for (ssize_t got; ok && (got = pread(fd, buf, sizeof buf, (off_t)at)) != 0; at += (uint64_t)got) {
-            if (got < 0 && errno == EINTR) { got = 0; continue; }
-            ok = got > 0 && at + (uint64_t)got <= (8u << 20) && write(m, buf, (size_t)got) == got;
-        }
-        memset(buf, 0, sizeof buf);
-        ok = ok && write(m, "\n", 1) == 1;
+        data = malloc(KEY_FILE_MAX);
+        ok = data && read_all(fd, data, KEY_FILE_MAX, &data_len);
     }
-    if (ok && extra && *extra) ok = write(m, extra, strlen(extra)) == (ssize_t)strlen(extra);
-    if (!ok) { close(m); return -1; }
+    size_t extra_len = extra ? strlen(extra) : 0;
+    int m = ok ? anonymous_file(name, data_len + (fd >= 0 ? 1 : 0) + extra_len) : -1;
+    ok = m >= 0;
+    if (ok && fd >= 0) ok = write(m, data, data_len) == (ssize_t)data_len && write(m, "\n", 1) == 1;
+    if (ok && extra_len) ok = write(m, extra, extra_len) == (ssize_t)extra_len;
+    if (data) { memset(data, 0, data_len); free(data); }  // (the keys don't stay in memory)
+    if (!ok) {
+        LOG("[setup] %s: the key file couldn't be made in memory (%s)\n", name, strerror(errno));
+        if (m >= 0) close(m);
+        return -1;
+    }
     return m;
 }
 
@@ -556,6 +595,27 @@ static int unpack_package(const SetupJob *job, const char *dir) {
 #endif
 
 // ------------------------------------------------------------------ the setup
+// The Switch home menu icon of the game: a 256 x 256 JPEG, metadata/control/icon_<language>.dat in a dump (control/
+// beside exefs in some folders). Copied to <game folder>/home_icon.jpg, the picker's cart art. A folder without one
+// is fine: the cart keeps its placeholder.
+#define HOME_ICON_FILE "icon_AmericanEnglish.dat"
+static void copy_home_icon(const FileSource *src, const char *exefs_rel, const char *dir) {
+    static const char *const dirs[] = {"control/", "metadata/control/"};
+    const char *slash = strrchr(exefs_rel, '/');
+    int parent = slash ? (int)(slash - exefs_rel + 1) : 0;  // the folder holding exefs, with its slash
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        char rel[1100], out[1100];
+        snprintf(rel, sizeof rel, "%.*s%s" HOME_ICON_FILE, parent, exefs_rel, dirs[i]);
+        int fd = src->open(src->ctx, rel);
+        if (fd < 0) continue;
+        close(fd);
+        snprintf(out, sizeof out, "%s/home_icon.jpg", dir);
+        if (romfs_copy(src, rel, false, out, NULL)) LOG("[setup] home icon copied from %s\n", rel);
+        else LOG("[setup] the home icon %s couldn't be copied (the cart keeps its placeholder)\n", rel);
+        return;
+    }
+}
+
 // From the picked folder into dir: exefs, the RomFS image, the PC tool's prebuilt library when it fits. dir is emptied
 // only once the folder is known to hold the game.
 static int copy_game(const FileSource *src, const char *dir) {
@@ -614,6 +674,7 @@ static int copy_game(const FileSource *src, const char *dir) {
                          why[0] ? ": " : "", why);
     if (!romfs_image_ok(q, why, sizeof why))
         return fail(SETUP_FAIL_IMAGE, "The game data image (romfs.bin) can't be read: %s.", why);
+    copy_home_icon(src, f.exefs, dir);
 
     // the PC tool's library, when it was built for this version of the app (else it's built here)
     if (f.has_lib) {

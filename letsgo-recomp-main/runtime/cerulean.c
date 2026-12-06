@@ -62,6 +62,7 @@ enum {
     CER_CHAIN = 1 << 14,        // Better Chaining on (the setting)
     CER_CHAIN_AVAILABLE = 1 << 15,  // this game build has Better Chaining's address (known once the game has booted)
     CER_VIBRATION = 1 << 16,    // vibration on (the setting)
+    CER_CUTSCENE = 1 << 17,     // cutscene in-between images on (the setting; runtime/nvn/vulkan/exec.c)
 };
 
 static volatile bool g_cerulean_booted;  // runtime/main.c, after the wild battles' configure: the build is known
@@ -86,6 +87,7 @@ JNIEXPORT jint JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanState(JNIEn
     if (g_settings.show_fps) s |= CER_SHOW_FPS;
     if (g_settings.better_chaining) s |= CER_CHAIN;
     if (g_settings.vibration) s |= CER_VIBRATION;
+    if (g_settings.cutscene_interp) s |= CER_CUTSCENE;
     if (g_cerulean_booted && chaining_available()) s |= CER_CHAIN_AVAILABLE;
     if (g_cerulean_booted && strcmp(mods_booted(), g_settings.mod)) s |= CER_MODS_CHANGED;
     char tag[128];
@@ -135,7 +137,7 @@ JNIEXPORT void JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanRestart(JNI
     rt_request_reboot(RT_REBOOT_GAME);
 }
 
-// which: 0 Traditional Wild Battle Mode, 1 Traditional Catching Mode, 2..5 below, 6 Better Chaining, 7 vibration. Saved at once (one line of larecomp.ini).
+// which: 0 Traditional Wild Battle Mode, 1 Traditional Catching Mode, 2..5 below, 6 Better Chaining, 7 vibration, 8 cutscene in-between images. Saved at once (one line of larecomp.ini).
 JNIEXPORT void JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanSet(JNIEnv *env, jclass cls, jint which, jboolean on) {
     (void)env, (void)cls;
     bool v = on != JNI_FALSE;
@@ -169,6 +171,10 @@ JNIEXPORT void JNICALL Java_dev_lgpe_port_GameActivity_nativeCeruleanSet(JNIEnv 
         g_settings.vibration = v;
         settings_store("vibration", v ? "1" : "0");
         LOG("[cerulean] vibration %s\n", v ? "on" : "off");
+    } else if (which == 8) {  // cutscene in-between images (runtime/nvn/vulkan/exec.c reads it each frame)
+        g_settings.cutscene_interp = v;
+        settings_store("cutscene_interp", v ? "1" : "0");
+        LOG("[cerulean] cutscene in-between images %s\n", v ? "on" : "off");
     }
 }
 

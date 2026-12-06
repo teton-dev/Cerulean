@@ -52,7 +52,7 @@ final class Licenses {
     private static void showFile(Activity a, String name) {
         String text;
         try (InputStream in = a.getAssets().open(DIR + "/" + name)) {
-            text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            text = new String(Streams.readUpTo(in, Integer.MAX_VALUE), StandardCharsets.UTF_8);
         } catch (IOException e) {
             failed(a, e);
             return;

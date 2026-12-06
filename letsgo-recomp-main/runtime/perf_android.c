@@ -4,6 +4,7 @@
 #endif
 #include "perf.h"
 
+#include <dlfcn.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -87,13 +88,24 @@ static void vs_frame(int64_t t, void *data) {
     atomic_fetch_add(&vs_count, 1);
     AChoreographer_postFrameCallback64(c, vs_frame, c);
 }
+// The runtime builds for Android 10, so the functions added after it are looked up on the device (load_newer_apis):
+// a device without one gets NULL, and what it serves stays off.
+static void *android_symbol(const char *name) {
+    void *libandroid = dlopen("libandroid.so", RTLD_NOW);
+    return libandroid ? dlsym(libandroid, name) : NULL;
+}
+
+typedef void (*register_refresh_fn)(AChoreographer *, void (*)(int64_t, void *), void *);
+
 static void *vs_main(void *arg) {
     (void)arg;
     perf_thread_name("lgpe-vsyncclk");
     ALooper_prepare(0);
     AChoreographer *c = AChoreographer_getInstance();
     if (!c) { LOG("[perf] no choreographer: pacing without the panel's vsync clock\n"); return NULL; }
-    AChoreographer_registerRefreshRateCallback(c, vs_rate, NULL);
+    // (Android 11's: without it the nominal rate stays unknown and the measured vsync is used)
+    register_refresh_fn register_refresh = (register_refresh_fn)android_symbol("AChoreographer_registerRefreshRateCallback");
+    if (register_refresh) register_refresh(c, vs_rate, NULL);
     AChoreographer_postFrameCallback64(c, vs_frame, c);
     for (;;) ALooper_pollOnce(-1, NULL, NULL, NULL);
     return NULL;
@@ -133,6 +145,36 @@ static uint64_t hint_target = 33333333, hint_work[PERF_ROLES];
 static bool hint_off;
 static int (*p_set_threads)(APerformanceHintSession *, const int32_t *, size_t);  // API 34
 
+// The performance hint API (Android 13's), looked up by load_newer_apis: all of it or none, so a session always has
+// every function it needs.
+static struct {
+    APerformanceHintManager *(*get_manager)(void);
+    APerformanceHintSession *(*create)(APerformanceHintManager *, const int32_t *, size_t, int64_t);
+    void (*close)(APerformanceHintSession *);
+    int (*update_target)(APerformanceHintSession *, int64_t);
+    int (*report_work)(APerformanceHintSession *, int64_t);
+} hint_api;
+
+// The thermal API: the manager and the status are Android 11's, the headroom forecast Android 12's.
+static AThermalManager *(*p_thermal_acquire)(void);
+static int32_t (*p_thermal_status)(AThermalManager *);
+static float (*p_thermal_headroom)(AThermalManager *, int);
+
+static void load_newer_apis(void) {
+    hint_api.get_manager = (APerformanceHintManager *(*)(void))android_symbol("APerformanceHint_getManager");
+    hint_api.create = (APerformanceHintSession *(*)(APerformanceHintManager *, const int32_t *, size_t, int64_t))
+        android_symbol("APerformanceHint_createSession");
+    hint_api.close = (void (*)(APerformanceHintSession *))android_symbol("APerformanceHint_closeSession");
+    hint_api.update_target = (int (*)(APerformanceHintSession *, int64_t))android_symbol("APerformanceHint_updateTargetWorkDuration");
+    hint_api.report_work = (int (*)(APerformanceHintSession *, int64_t))android_symbol("APerformanceHint_reportActualWorkDuration");
+    if (!hint_api.get_manager || !hint_api.create || !hint_api.close || !hint_api.update_target || !hint_api.report_work)
+        memset(&hint_api, 0, sizeof hint_api);
+    p_set_threads = (int (*)(APerformanceHintSession *, const int32_t *, size_t))android_symbol("APerformanceHint_setThreads");
+    p_thermal_acquire = (AThermalManager *(*)(void))android_symbol("AThermal_acquireManager");
+    p_thermal_status = (int32_t (*)(AThermalManager *))android_symbol("AThermal_getCurrentThermalStatus");
+    p_thermal_headroom = (float (*)(AThermalManager *, int))android_symbol("AThermal_getThermalHeadroom");
+}
+
 static void hint_rebuild(void) {  // (hint_lk)
     if (hint_off) return;
     int32_t tids[PERF_ROLES];
@@ -140,9 +182,9 @@ static void hint_rebuild(void) {  // (hint_lk)
     for (int i = 0; i < PERF_ROLES; i++) if (hint_tids[i]) tids[n++] = hint_tids[i];
     if (!n) return;
     if (hint_session && p_set_threads && p_set_threads(hint_session, tids, n) == 0) return;
-    if (hint_session) APerformanceHint_closeSession(hint_session), hint_session = NULL;
-    APerformanceHintManager *m = APerformanceHint_getManager();
-    if (m) hint_session = APerformanceHint_createSession(m, tids, n, (int64_t)hint_target);
+    if (hint_session) hint_api.close(hint_session), hint_session = NULL;
+    APerformanceHintManager *m = hint_api.get_manager ? hint_api.get_manager() : NULL;
+    if (m) hint_session = hint_api.create(m, tids, n, (int64_t)hint_target);
     LOG("[perf] ADPF session %s (%zu threads, target %.2f ms)\n", hint_session ? "created" : "unavailable", n, hint_target / 1e6);
 }
 
@@ -164,7 +206,7 @@ void perf_frame_work(int role, uint64_t cpu_ns) {
     hint_work[role] = cpu_ns;
     if (role == PERF_RENDER && hint_session) {
         uint64_t w = hint_work[PERF_GAME] > hint_work[PERF_RENDER] ? hint_work[PERF_GAME] : hint_work[PERF_RENDER];
-        if (w) APerformanceHint_reportActualWorkDuration(hint_session, (int64_t)w);
+        if (w) hint_api.report_work(hint_session, (int64_t)w);
     }
     pthread_mutex_unlock(&hint_lk);
 }
@@ -173,7 +215,7 @@ void perf_set_target(uint64_t period_ns) {
     pthread_mutex_lock(&hint_lk);
     if (period_ns && period_ns != hint_target) {
         hint_target = period_ns;
-        if (hint_session) APerformanceHint_updateTargetWorkDuration(hint_session, (int64_t)period_ns);
+        if (hint_session) hint_api.update_target(hint_session, (int64_t)period_ns);
     }
     pthread_mutex_unlock(&hint_lk);
 }
@@ -197,7 +239,7 @@ static long read_long(const char *path, long *b) {  // first number (and the sec
 static void *sample_main(void *arg) {
     (void)arg;
     perf_thread_name("lgpe-perfmon");
-    AThermalManager *tm = AThermal_acquireManager();
+    AThermalManager *tm = p_thermal_acquire && p_thermal_status ? p_thermal_acquire() : NULL;
     bool logged = false;
     for (unsigned tick = 0;; tick++) {
         long f = read_long("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq", NULL);
@@ -214,8 +256,8 @@ static void *sample_main(void *arg) {
                 total > 0 ? "yes" : "no", temp > 0 ? "yes" : "no", cpu > 0 ? "yes" : "no");
         }
         if (tm && tick % 4 == 0) {
-            atomic_store(&s_thermal, (int)AThermal_getCurrentThermalStatus(tm));
-            float h = AThermal_getThermalHeadroom(tm, 10);
+            atomic_store(&s_thermal, (int)p_thermal_status(tm));
+            float h = p_thermal_headroom ? p_thermal_headroom(tm, 10) : NAN;
             uint32_t bits;
             memcpy(&bits, &h, 4);
             atomic_store(&s_headroom_bits, bits);
@@ -263,7 +305,7 @@ void perf_init(void) {
     char v[PROP_VALUE_MAX] = "";
     __system_property_get("debug.lgpe.adpf", v);
     hint_off = !strcmp(v, "0");
-    p_set_threads = (int (*)(APerformanceHintSession *, const int32_t *, size_t))dlsym(RTLD_DEFAULT, "APerformanceHint_setThreads");
+    load_newer_apis();
     pthread_t t;
     pthread_create(&t, NULL, vs_main, NULL);
     pthread_create(&t, NULL, sample_main, NULL);

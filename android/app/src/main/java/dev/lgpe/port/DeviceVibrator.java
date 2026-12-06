@@ -1,6 +1,8 @@
 package dev.lgpe.port;
 
 import android.content.Context;
+import android.media.AudioAttributes;
+import android.os.Build;
 import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
@@ -19,14 +21,19 @@ import android.os.VibratorManager;
  */
 final class DeviceVibrator {
     private static final int PERIOD_MS = 40, STEP_MS = 10;  // duty cycle: on for 10, 20 or 30 of every 40 ms (or all)
-    private static final VibrationAttributes MEDIA = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA);
 
     private final Vibrator vibrator;
     private final boolean amplitude;
 
     DeviceVibrator(Context context) {
-        vibrator = context.getSystemService(VibratorManager.class).getDefaultVibrator();
+        vibrator = defaultVibrator(context);
         amplitude = vibrator.hasAmplitudeControl() && !"1".equals(GpuCheck.property("debug.lgpe.vibonoff"));
+    }
+
+    // VibratorManager is Android 12's; below it the one Vibrator service is the device's motor.
+    private static Vibrator defaultVibrator(Context context) {
+        if (Build.VERSION.SDK_INT >= 31) return context.getSystemService(VibratorManager.class).getDefaultVibrator();
+        return (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
     }
 
     /** strength 0..1 for ms (0 stops it). False: nothing here can vibrate. */
@@ -35,13 +42,23 @@ final class DeviceVibrator {
         strength = Math.min(strength, 1);
         if (!(strength > 0) || ms <= 0) { vibrator.cancel(); return true; }
         if (amplitude) {
-            vibrator.vibrate(VibrationEffect.createOneShot(ms, Math.max(1, Math.round(strength * 255))), MEDIA);
+            vibrate(VibrationEffect.createOneShot(ms, Math.max(1, Math.round(strength * 255))));
             return true;
         }
         int on = Math.max(STEP_MS, Math.round(strength * (PERIOD_MS / STEP_MS)) * STEP_MS);
-        vibrator.vibrate(on >= PERIOD_MS ? VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
-                                         : VibrationEffect.createWaveform(dutyTimings(on, ms), -1), MEDIA);
+        vibrate(on >= PERIOD_MS ? VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
+                                : VibrationEffect.createWaveform(dutyTimings(on, ms), -1));
         return true;
+    }
+
+    // Media vibration (not touch feedback, which has its own system switch). The attributes are Android 13's;
+    // below it the same usage is given as audio attributes.
+    private void vibrate(VibrationEffect effect) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA));
+        } else {
+            vibrator.vibrate(effect, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
+        }
     }
 
     // createWaveform's timings: off, on, off, on... (ms), for ms in all, starting where the clock is in the period.

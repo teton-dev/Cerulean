@@ -2,6 +2,7 @@ package dev.lgpe.port;
 
 import android.content.Context;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.os.storage.StorageManager;
@@ -12,6 +13,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -53,6 +56,8 @@ final class GameFolders {
     static final String[] TITLES = {"pikachu", "eevee"};
     static final String STAGING = ".setup";
     private static final String OLD = ".old-";
+    private static final String KIT = "kit";  // (SetupService's setup kit, files/kit: deleteTree takes it too)
+    private static final String LOCK_FILE = "storage.lock";  // (held by a setup or move for its run, see lockStorage)
     private static final String LARGE_FILES_OK = ".large-files-ok";
 
     private static final String CUSTOM = "custom";
@@ -114,9 +119,17 @@ final class GameFolders {
         return stored != null && usableCustom(c, stored) ? stored : null;
     }
 
+    /**
+     * All files access: Environment.isExternalStorageManager(), which is Android 11's. Below it there is no such
+     * access, so a custom folder can't be used (choosing one there reports that, SetupActivity.chooseCustom).
+     */
+    static boolean hasAllFilesAccess() {
+        return Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager();
+    }
+
     /** Whether a folder can be the custom root: All files access, an existing folder, not the app's own places. */
     private static boolean usableCustom(Context c, File dir) {
-        if (dir == null || !Environment.isExternalStorageManager() || !dir.isDirectory()) return false;
+        if (dir == null || !hasAllFilesAccess() || !dir.isDirectory()) return false;
         for (File d : c.getExternalFilesDirs(null)) if (d != null && new File(d, "games").equals(dir)) return false;
         return !insideAppFolder(c, dir);
     }
@@ -138,7 +151,7 @@ final class GameFolders {
     /** Whether the stored games root is a folder of the player's whose use is stopped by the missing All files access. */
     static boolean needsAllFilesAccess(Context c) {
         File stored = readRoot(c, STORAGE_FILE);
-        return stored != null && !Environment.isExternalStorageManager() && !underAppData(c, stored);
+        return stored != null && !hasAllFilesAccess() && !underAppData(c, stored);
     }
 
     /**
@@ -162,7 +175,7 @@ final class GameFolders {
         String volume = colon < 0 ? id : id.substring(0, colon), path = colon < 0 ? "" : id.substring(colon + 1);
         File base = null;
         if ("primary".equals(volume)) base = Environment.getExternalStorageDirectory();
-        else {
+        else if (Build.VERSION.SDK_INT >= 30) {  // (StorageVolume.getDirectory is Android 11's)
             StorageManager sm = c.getSystemService(StorageManager.class);
             if (sm != null) for (StorageVolume v : sm.getStorageVolumes())
                 if (v.getUuid() != null && v.getUuid().equalsIgnoreCase(volume)) base = v.getDirectory();
@@ -198,7 +211,7 @@ final class GameFolders {
             boolean removable;
             long free;
             try {
-                removable = Environment.isExternalStorageRemovable(dir);
+                removable = volumeRemovable(c, dir);  // (Environment.isExternalStorageRemovable is Android 11's)
                 free = new StatFs(dir.getPath()).getAvailableBytes();
             } catch (IllegalArgumentException e) {
                 continue;
@@ -535,7 +548,8 @@ final class GameFolders {
     }
 
     /**
-     * Deletes a folder of the app's own (the games, the setup kit), links not followed. Refuses anything outside the
+     * Deletes one of the app's own folders (a title, a setup's work folder, an old install, the setup kit), links not
+     * followed. Refuses anything outside the
      * app's storage: its internal files, its folder on each volume, and, in the custom games root (the stored one, or
      * the one a move's marker names as checked custom), only <root>/<title>, <root>/.setup and <root>/.old-*: never
      * the root itself.
@@ -547,7 +561,9 @@ final class GameFolders {
         for (File root : c.getExternalFilesDirs(null))
             if (root != null && path.startsWith(root.getCanonicalPath() + File.separator)) ours = true;
         if (!ours) for (File custom : customRoots(c)) if (inCustomRoot(custom, path)) ours = true;
-        if (!ours) throw new IOException("Refusing to delete " + dir);
+        if (!ours) throw new IOException("Refusing to delete " + dir + ": not in the app's storage");
+        if (!ownedName(dir.getCanonicalFile().getName()))
+            throw new IOException("Refusing to delete " + dir + ": not a setup, title, old install or the setup kit");
         Files.walkFileTree(dir.toPath(), new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
@@ -562,5 +578,60 @@ final class GameFolders {
                 return FileVisitResult.CONTINUE;
             }
         });
+    }
+
+    /** The names deleteTree takes: a setup's work folder, a title, an old install, the setup kit. */
+    private static boolean ownedName(String name) {
+        if (name.equals(STAGING) || name.equals(KIT) || name.startsWith(OLD)) return true;
+        for (String t : TITLES) if (t.equals(name)) return true;
+        return false;
+    }
+
+    /** The storage lock, held until closed. It is per process: the setup service and the picker exclude each other. */
+    static final class StorageLock implements AutoCloseable {
+        private final RandomAccessFile file;
+        private final FileLock lock;
+
+        private StorageLock(RandomAccessFile file, FileLock lock) {
+            this.file = file;
+            this.lock = lock;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                lock.release();
+            } finally {
+                file.close();
+            }
+        }
+    }
+
+    /** Waits for the storage lock: a setup or move runs for as long as it holds it, and the picker's tidy-up waits too. */
+    static StorageLock lockStorage(Context c) throws IOException {
+        StorageLock held = acquireStorage(c, true);
+        if (held == null) throw new IOException("The game storage lock is already held by this process.");
+        return held;
+    }
+
+    /** Takes the storage lock if no other process holds it, else null: the caller then leaves the games alone. */
+    static StorageLock tryLockStorage(Context c) throws IOException {
+        return acquireStorage(c, false);
+    }
+
+    private static StorageLock acquireStorage(Context c, boolean wait) throws IOException {
+        File path = new File(c.getFilesDir(), LOCK_FILE);
+        RandomAccessFile file = new RandomAccessFile(path, "rw");
+        try {
+            FileLock lock = wait ? file.getChannel().lock() : file.getChannel().tryLock();
+            if (lock != null) return new StorageLock(file, lock);
+        } catch (OverlappingFileLockException e) {
+            // (this process holds it already: the caller gives up, as with another process)
+        } catch (IOException e) {
+            file.close();
+            throw new IOException("Couldn't lock the game storage at " + path + ": " + e.getMessage(), e);
+        }
+        file.close();
+        return null;
     }
 }

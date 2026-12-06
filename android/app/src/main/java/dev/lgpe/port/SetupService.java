@@ -108,7 +108,9 @@ public final class SetupService extends Service {
         Thread ticker = new Thread(this::tick, "lgpe-setup-status");
         ticker.start();
         File staging = null;
+        GameFolders.StorageLock storageLock = null;
         try {
+            storageLock = GameFolders.lockStorage(this);  // (held to the end: the picker's tidy-up leaves the games alone)
             File games = GameFolders.gamesDir(this);  // (resolved once: the whole run keeps this root)
             if (games == null) throw new IOException("The game storage is unavailable.");
             GameFolders.recover(this, games);
@@ -190,6 +192,9 @@ public final class SetupService extends Service {
             if (staging != null) {
                 try { GameFolders.deleteTree(this, staging); } catch (IOException ignored) { }
             }
+            if (storageLock != null) {
+                try { storageLock.close(); } catch (IOException e) { android.util.Log.w("LGPE", "setup: storage unlock: " + e); }
+            }
             releaseUris(in);
             ticker.interrupt();
             if (wake.isHeld()) wake.release();
@@ -263,8 +268,7 @@ public final class SetupService extends Service {
             if (titles.isEmpty()) throw new IOException("No game is installed.");
             GameFolders.markMove(this, target);
             if (!target.isDirectory() && !target.mkdirs()) throw new IOException("Can't create " + target);
-            long total = 0;
-            for (String t : titles) total += treeSize(new File(from, t).toPath());
+            long total = moveBytes(from);
             long free = new StatFs(target.getPath()).getAvailableBytes();
             android.util.Log.i("LGPE", "move: " + (free >> 20) + " MB free on " + GameFolders.label(this, target) + ", "
                                + (total >> 20) + " MB to copy");
@@ -294,6 +298,13 @@ public final class SetupService extends Service {
             throw e;
         }
         GameFolders.finishPendingDelete(this);
+    }
+
+    /** What a move of the games root copies: the installed games' files (also the picker's options say so first). */
+    static long moveBytes(File games) throws IOException {
+        long total = 0;
+        for (String t : GameFolders.installed(games)) total += treeSize(new File(games, t).toPath());
+        return total;
     }
 
     private static long treeSize(Path title) throws IOException {

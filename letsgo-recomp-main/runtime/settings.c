@@ -46,13 +46,16 @@ Settings g_settings = {
     .antialias = AA_OFF,
     // (blur_quality off: the menus' blur with it cost 3.3 ms more of a 16.7 ms frame on a Snapdragon 8 Gen 2 - 19.4 against
     // 16.0 ms at 1080p, a menu at 42 fps - for a difference a 6 inch screen does not show)
-    .res_floor = 0.75f,
+    .res_floor = 0.5f,
     .res_mode = RES_DYNAMIC,  // (the display's resolution, a step lower while the GPU is at its limit: output_scale.c)
 #endif
     .scene_interp = false,  // (off: battles and captures already run at 60 natively - fps60.c scene60, objects smoothed by
                             // exec.c ob_*; these re-rendered images on top of that left a strip of plain scene at the
                             // left edge of every other image in the trainer slide-in, and the Viridian Forest trainer
                             // battle crashed at Pikachu's send-out with it on - 2026-11-25, tried on as the default)
+    .cutscene_interp = false,  // (experimental, off: the sidebar's Display section turns it on. Cutscenes take no input, so
+                               // the in-between images cost no response time; the lab's starter cutscene on the RP6,
+                               // 2026-12-05: 59 images a second for 30. Not checked on the Odin 3 or the Mali tablet)
     .mv_objects = true,
     .taa_sharpness = 0.5f,
     .fsr3_sharpness = 0.5f,
@@ -132,6 +135,7 @@ static void parse_line(const char *line) {
     else if (!strcmp(key, "blur_quality")) g_settings.blur_quality = atoi(val) != 0;
     else if (!strcmp(key, "deband")) g_settings.deband = atoi(val) != 0;
     else if (!strcmp(key, "scene_interp")) g_settings.scene_interp = atoi(val) != 0;
+    else if (!strcmp(key, "cutscene_interp")) g_settings.cutscene_interp = atoi(val) != 0;
     else if (!strcmp(key, "shadow_filter"))
         g_settings.shadow_filter = !strcmp(val, "game") ? SHADOW_GAME : !strcmp(val, "bilinear") ? SHADOW_BILINEAR : SHADOW_SMOOTH;
     else if (!strcmp(key, "ssao_debug")) g_settings.ssao_debug = atoi(val) != 0;  // (by hand / tests: never saved)
@@ -378,6 +382,7 @@ void settings_save(void) {
     fprintf(f, "blur_quality = %d\n", g_settings.blur_quality);
     fprintf(f, "deband = %d\n", g_settings.deband);
     fprintf(f, "scene_interp = %d\n", g_settings.scene_interp);
+    fprintf(f, "cutscene_interp = %d\n", g_settings.cutscene_interp);
     fprintf(f, "shadow_filter = %s\n", g_settings.shadow_filter == SHADOW_GAME ? "game" :
                                        g_settings.shadow_filter == SHADOW_BILINEAR ? "bilinear" : "smooth");
     fprintf(f, "reverb = %d\n", g_settings.reverb);

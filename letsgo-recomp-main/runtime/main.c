@@ -244,12 +244,14 @@ int main(int argc, char **argv) {
         { extern void fadefx_configure(void); fadefx_configure(); }  // (runtime/hle/fadefx.c: the trainer transition)
         { extern void wildbattle_configure(void); wildbattle_configure(); }  // (runtime/hle/wildbattle.c: the wild battles option)
         { extern void chaining_configure(void); chaining_configure(); }  // (runtime/hle/chaining.c: Better Chaining)
+        { extern void caught_icon_configure(void); caught_icon_configure(); }  // (runtime/hle/caught_icon.c: after wildbattle's)
         { extern void cerulean_booted(void); cerulean_booted(); }  // (runtime/cerulean.c: the sidebar's switches know the build now)
         { extern void controller_skip_configure(void); controller_skip_configure(); }  // (runtime/hle/controller_skip.c)
         { extern void cutscene_configure(void); cutscene_configure(); }  // (runtime/hle/cutscene.c)
         { extern void dpad_context_configure(void); dpad_context_configure(); }  // (runtime/hle/dpad_context.c: touch d-pad)
         { extern void network_configure(void); network_configure(); }  // (runtime/services/network.c: test switches)
         if (!boot(root)) return 1;
+        { extern bool cart_logo_export(const char *game_dir); cart_logo_export(root); }  // (runtime/ui2x.c: the title logo)
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();
         title = kind == RT_REBOOT_TITLE;

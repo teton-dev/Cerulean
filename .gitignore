@@ -15,3 +15,11 @@ title.keys
 /android/local.properties
 *.log
 __pycache__/
+
+# Game data and mods from others (the game's files, a mod's archive, its images): never committed.
+/main.bin
+*.zip
+*.gfpak
+*.arc
+*.bntx
+romfs.bin

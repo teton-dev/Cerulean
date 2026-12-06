@@ -25,6 +25,7 @@ enum {
     UI2X_FAIL_FILES,      // game files missing / disk full
 };
 void ui2x_generate_start(void);  // on a background thread; the start screen polls the state
+bool cart_logo_export(const char *game_dir);  // the picker's cart art: <game_dir>/cart_logo.png (ui2x.c)
 int ui2x_state(void);
 float ui2x_progress(void);       // 0..1 of the current step
 bool ui2x_running(void);

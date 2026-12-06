@@ -15,6 +15,7 @@
 // battle into the game's own capture with a catch rate raised by the wild Pokémon's HP and status, one ball at a time
 // (a throw that doesn't hold brings the battle back, HP and status kept); a wild Pokémon that faints is lost.
 // LARECOMP_WILDBATTLE=1 turns it on. Test settings (until the touched Pokémon is read): LARECOMP_WILDBATTLE_SPECIES=<n>
+// (or setprop debug.lgpe.wildspecies; every wild battle then has that species)
 // (default 19), _LEVEL=<n> (3), _MOVES=<a,b,c,d> (33,45,0,0), _MAX=<n> (battles per run, default 1), _A6=1 (the "mode 3"
 // flag of the process), _STATE_LOG=1 (log the process' state changes); the catch's: docs/DEPURACAO.md.
 #include <stdbool.h>
@@ -98,14 +99,24 @@ static struct {
 // Traditional Catching Mode's menu (stage C, below): CATCH opens the battle's own Bag screen on the balls and berries
 static bool g_catch_bag;               // the Bag screen's lists are the catch items (battle_pocket_hook)
 static bool catch_bag_open(Cpu *c, bool on);
-static uint32_t g_berry;               // the berry fed in this battle (its item; 0 none), until a ball breaks
-static double berry_factor(void) { return g_berry == 164 ? 1.5 : g_berry == 861 ? 2.25 : g_berry == 862 ? 4.0 : 1.0; }  // (the capture's own: [W+0x1d8..], read on the RP6)
+// the berry effects in place (runtime/hle/berry_effects.c: kinds, grades, how long they last)
+void berry_effects_reset(const char *why);
+void berry_effects_feed(uint32_t item);
+bool berry_effects_is_battle_berry(uint32_t item);
+double berry_effects_catch_factor(void);
+int berry_effects_drop_grade(void);
+void berry_icons_refresh(Cpu *c);  // runtime/hle/berry_icons.c
+void berry_icons_forget(void);
+void berry_effects_configure(void);
+void berry_effects_to_capture(void);
 static void berry_fed(Cpu *c);
+bool berry_effects_use_up(Cpu *c, uint32_t item);
 static bool g_ball_playing;            // the engine's ball: our throw's sequence is playing (ball_act_hook)
 static bool g_nick_line;               // the nickname's question is being made (nickname_prompt, msg_hook)
 extern uint64_t g_wild_bpp;
 bool wildbattle_traditional_catch(void);
 static uint64_t g_bag_ui, g_bag_out;   // f_7000ac11f0's arguments in this battle (bag_lists_hook)
+static uint32_t g_bag_used;            // the item the Bag screen's "use" last asked about (battle_pocket_hook)
 
 // The touched Pokémon's own battle/capture configuration: the object (0x2b8 bytes) that f_70003058f0 builds from the wild Pokémon (species, form, level, nature,
 // IVs, shiny...); the battle's configuration is the same kind of object, filled by f_70002f60c0 from a table record. So
@@ -403,6 +414,7 @@ static int battle_model_hook(Cpu *c, uint64_t addr) {
 static bool g_menu_seen;  // this battle's command menu has been shown (battle_event_hook)
 static void start_battle(Cpu *c) {
     uint64_t out[2] = {0, 0}, sp = c->sp;
+    berry_icons_forget();  // (the battle again after a capture too: the last battle's layout is gone)
     g_pending = true;
     g_menu_seen = false;
     g_active = true;
@@ -461,7 +473,8 @@ static int trigger_hook(Cpu *c, uint64_t addr) {
     g_starter_alone = starter_walks_alone(c);  // (issue #6: the starter's battle model, above)
     g_count++;
     memset(&g_catch, 0, sizeof g_catch);
-    g_catch_bag = false, g_bag_ui = g_bag_out = 0, g_berry = 0;
+    g_catch_bag = false, g_bag_ui = g_bag_out = 0, g_bag_used = 0;
+    berry_effects_reset("a battle starts");
     g_nick_line = false;
     g_broke = -1;
     g_throw.state = THROW_NONE;
@@ -811,6 +824,7 @@ static int bgm_hook(Cpu *c, uint64_t addr) {
 static int dtor_hook(Cpu *c, uint64_t addr) {
     LOG("[wild] f%llu class A object %llx destroyed\n", (unsigned long long)renderer_game_frame(), (unsigned long long)c->x[0]);
     g_active = false;
+    if (!g_catch.requested) berry_effects_reset("the battle ended");  // (a catch keeps them for the capture's result: capture_sm_hook)
     // a capture after our battle that ended without the Pokémon (run away from, or it fled): the battle again, from the
     // world's next update (still faded out: the battle's own fade-out follows)
     bool again = g_catch.catching && !g_catch.caught && g_catch.have;
@@ -1209,9 +1223,9 @@ static int personal_hook(Cpu *c, uint64_t addr) {
         }
     }
     if (g_active && wildbattle_traditional_catch()) {
-        // The battle engine's own ball asks here too: the rate with the fed berry's bonus (Razz 1.5, Silver 2.25,
+        // The battle engine's own ball asks here too: the rate with the catch berry's bonus in place (Razz 1.5, Silver 2.25,
         // Golden 4). Test runs: setprop debug.lgpe.wildshakes 4 answers 255, 0 answers 1.
-        unsigned r = (unsigned)(base * berry_factor());
+        unsigned r = (unsigned)(base * berry_effects_catch_factor());
         char v[92] = "";
 #ifdef __ANDROID__
         __system_property_get("debug.lgpe.wildshakes", v);
@@ -1223,8 +1237,8 @@ static int personal_hook(Cpu *c, uint64_t addr) {
         static uint64_t last_lr;
         if (r != last_r || c->x[30] != last_lr) {
             last_r = r, last_lr = c->x[30];
-            LOG("[wild] f%llu catch rate asked in the battle (lr %llx): %u -> %u (berry %u)\n", (unsigned long long)renderer_game_frame(),
-                (unsigned long long)c->x[30], base, r, g_berry);
+            LOG("[wild] f%llu catch rate asked in the battle (lr %llx): %u -> %u (berry x %.2f)\n", (unsigned long long)renderer_game_frame(),
+                (unsigned long long)c->x[30], base, r, berry_effects_catch_factor());
         }
         c->x[0] = r;
         return 1;
@@ -1477,7 +1491,25 @@ static bool throw_arm(const char *name, bool no_line) {
 }
 static bool g_skip_window;  // the next message window isn't opened (msgwin_hook)
 static const char16_t *nick_question(void);
+// The Nanab Berries' description while the mode is on (anywhere: the Bag screen too): their line of iteminfo.dat. The
+// item name files have as many lines (1058, the line = the item number) but short ones, so a line made shorter than
+// 40 characters is a name and stays the game's.
+#define ITEM_FILE_LINES 1058
+const char16_t *berry_effects_item_info(uint32_t item, const char *lang);  // runtime/hle/berry_effects.c
+static bool item_info_line(Cpu *c, uint64_t addr) {
+    uint64_t md = c->x[0], sb = c->x[4], lr = c->x[30], sp = c->sp;
+    unsigned idx = (unsigned)c->x[3] & 0xffff;
+    if (R16(R64(md, 0x90), 2) != ITEM_FILE_LINES) return false;
+    const char16_t *mine = berry_effects_item_info(idx, text_language());
+    if (!mine) return false;
+    rt_call_original(c, addr);
+    c->x[30] = lr, c->sp = sp;
+    if (R16(sb, 0x7a) >= 40) put_text(sb, mine);
+    c->x[0] = sb;
+    return true;
+}
 static int msg_hook(Cpu *c, uint64_t addr) {
+    if (g_enabled && item_info_line(c, addr)) return 1;
     if (!g_active && !g_catch.catching) return 0;
     uint64_t md = c->x[0], sb = c->x[4], lr = c->x[30], sp = c->sp;
     unsigned lines = R16(R64(md, 0x90), 2), idx = (unsigned)c->x[3] & 0xffff;
@@ -1642,6 +1674,7 @@ static int views_hook(Cpu *c, uint64_t addr) {
     c->x[30] = lr, c->sp = sp;
     g_menu_event = views + 0x270;
     g_menu_seen = true;
+    berry_icons_refresh(c);  // (a catch berry's turns end at a turn's end)
     if (g_hidden && g_catch.their_turn)  // (the menu answered unseen, decide_hook: A pressed until it takes - battle_event_hook)
         g_menu_up = true;
     else
@@ -2124,13 +2157,14 @@ static int capture_sm_hook(Cpu *c, uint64_t addr) {
                 c->x[30] = lr, c->sp = sp;
                 if (w) nickname_set(c, w);
                 if (w) {
-                    int grade = g_berry == 168 ? 1 : g_berry == 865 ? 2 : g_berry == 866 ? 3 : 0;
+                    int grade = berry_effects_drop_grade();
                     LOG("[wild] the capture's Pokémon: berry family %d grade %d, Razz multipliers %.2f %.2f %.2f %.2f%s\n", (int)R32(w, 0xac),
                         (int)R32(w, 0xb0), *(volatile float *)(uintptr_t)(w + 0x1d8), *(volatile float *)(uintptr_t)(w + 0x1dc),
                         *(volatile float *)(uintptr_t)(w + 0x1e0), *(volatile float *)(uintptr_t)(w + 0x1e4), grade ? ": the battle's Pinap berry set" : "");
                     if (grade) R32(w, 0xac) = 2, R32(w, 0xb0) = (uint32_t)grade;
                 }
             }
+            berry_effects_to_capture();  // (the Pinap grade is written above; the Nanab's Exp. Points go with the capture)
             R32(sm, 4) = i;
             g_catch.skipped = true;
             g_catch.caught = true;  // (judge_hook's part: without it the capture's end started the battle again)
@@ -2158,23 +2192,14 @@ static int battle_pocket_hook(Cpu *c, uint64_t addr) {
     // used on a party Pokémon, "Which Pokémon will you use it on?"; any other goes straight to the battle. A ball or a
     // berry isn't used on one of ours.)
     if (c->x[30] == rt_addr(GUEST_ADDRESS(0x700076bcccull)) || c->x[30] == rt_addr(GUEST_ADDRESS(0x700076bcf0ull))) {
+        g_bag_used = item;  // (the item being used: berry_fed)
         c->x[0] = 0;
         return 1;
     }
     bool ball = item == 1 || item == 2 || item == 3 || item == 4 || item == 12;
-    bool berry = item == 164 || item == 861 || item == 862 || item == 168 || item == 865 || item == 866;  // (Razz and Pinap, their Silver and Golden)
+    bool berry = berry_effects_is_battle_berry(item);  // (Razz, Pinap and Nanab, their Silver and Golden)
     c->x[0] = list == 0 ? ball : list == 1 ? berry : 0;
     return 1;
-}
-static uint32_t g_berries[6][2];  // the berry list as the screen last had it: {item, entry}
-static void berry_snapshot(uint32_t out[6][2]) {  // (both of the screen's lists are one array: [out+8], its length at +0x10)
-    memset(out, 0, 6 * sizeof *out);
-    uint64_t list = g_bag_out ? R64(g_bag_out, 8) : 0;
-    uint32_t n = g_bag_out ? R32(g_bag_out, 0x10) & 0xfff : 0, k = 0;
-    for (uint32_t i = 0; list && i < n && i < 36 && k < 6; i++) {
-        uint32_t item = R32(list, 4 * i) & 0x7fff;
-        if (item == 164 || item == 168 || item == 861 || item == 862 || item == 865 || item == 866) out[k][0] = item, out[k][1] = R32(list, 4 * i), k++;
-    }
 }
 static int bag_lists_hook(Cpu *c, uint64_t addr) {
     if (!g_active) return 0;
@@ -2182,32 +2207,18 @@ static int bag_lists_hook(Cpu *c, uint64_t addr) {
     g_bag_ui = c->x[0], g_bag_out = c->x[1];
     rt_call_original(c, addr);
     c->x[30] = lr, c->sp = sp;
-    berry_snapshot(g_berries);
-    LOG("[wild] f%llu the Bag screen's lists are made (%s): %u + %u item(s), berries %x %x %x\n", (unsigned long long)renderer_game_frame(),
-        g_catch_bag ? "the catch items" : "the game's", R32(g_bag_out, 0x10) & 0xfff, 0,
-        g_berries[0][1], g_berries[1][1], g_berries[2][1]);
+    LOG("[wild] f%llu the Bag screen's lists are made (%s): %u + %u item(s)\n", (unsigned long long)renderer_game_frame(),
+        g_catch_bag ? "the catch items" : "the game's", R32(g_bag_out, 0x10) & 0xfff, 0);
     return 1;
 }
-// A berry was used: the one whose entry in the list changed
+// A berry was used ("You used a Razz Berry."): the item the screen's "use" asked about (battle_pocket_hook). (The list's
+// entries don't change while some of that berry are left, so the list can't say which one it was.)
 static void berry_fed(Cpu *c) {
-    uint32_t was[6][2], now[6][2];
-    memcpy(was, g_berries, sizeof was);
-    if (!g_bag_ui || !g_bag_out) return;
-    uint64_t save[32], lr = c->x[30], sp = c->sp;
-    memcpy(save, c->x, sizeof save);
-    c->x[0] = g_bag_ui, c->x[1] = g_bag_out;
-    rt_call_original(c, BAG_LISTS);
-    memcpy(c->x, save, sizeof save);
-    c->x[30] = lr, c->sp = sp;
-    berry_snapshot(now);
-    for (int i = 0; i < 6; i++) {
-        if (!was[i][0]) continue;
-        bool same = false;
-        for (int k = 0; k < 6; k++) same |= now[k][1] == was[i][1];
-        if (!same) g_berry = was[i][0];
-    }
-    memcpy(g_berries, now, sizeof now);
-    LOG("[wild] f%llu a berry was fed: item %u (catch rate x %.1f until a ball breaks)\n", (unsigned long long)renderer_game_frame(), g_berry, berry_factor());
+    // (the engine doesn't use up an item that had no effect - "But it had no effect!" skips its f_70009da180 - so the
+    // berry is taken from the Bag here, as the game's own capture takes its berries)
+    if (berry_effects_is_battle_berry(g_bag_used)) berry_effects_feed(g_bag_used), berry_effects_use_up(c, g_bag_used);
+    else LOG("[wild] f%llu a berry was used, but the Bag screen's last item used is %u\n", (unsigned long long)renderer_game_frame(), g_bag_used);
+    g_bag_used = 0;
 }
 // The lists made again for the screen about to open: true when they are as asked
 static bool catch_bag_open(Cpu *c, bool on) {
@@ -2442,8 +2453,7 @@ static int ball_act_hook(Cpu *c, uint64_t addr) {
         snprintf(path, sizeof path, "bin/battle/waza/sequence/%s.bseq", name);
         snprintf(host, sizeof host, "cerulean/romfs/%s", path);
         g_catch.balls++;
-        if (caught) g_catch.requested = g_catch.sure = true;
-        else g_berry = 0;  // (as in the capture: the berry lasts until the Pokémon breaks out)
+        if (caught) g_catch.requested = g_catch.sure = true;  // (a ball that breaks leaves the berry effects: berry_effects.c)
         LOG("[wild] f%llu the engine's ball (item %u): %u shake check(s) passed%s\n", (unsigned long long)f, item, shakes, caught ? ", caught" : "");
         phase = 2;
         g_ball_playing = true;
@@ -2542,8 +2552,12 @@ static void hook_all(void) {
     static int hooked;
     if (__atomic_exchange_n(&hooked, 1, __ATOMIC_ACQ_REL)) return;
     g_max = 1 << 30;  // every touch (the test runs set LARECOMP_WILDBATTLE_MAX)
-    if (getenv("LARECOMP_WILDBATTLE_SPECIES")) { g_species = atoi(getenv("LARECOMP_WILDBATTLE_SPECIES")); g_explicit = true; }
-    if (getenv("LARECOMP_WILDBATTLE_LEVEL")) g_level = atoi(getenv("LARECOMP_WILDBATTLE_LEVEL"));
+    {   // (on Android: setprop debug.lgpe.wildspecies / wildlevel, read at boot - e.g. a long name for the plate)
+        const char *v = test_value("LARECOMP_WILDBATTLE_SPECIES", "wildspecies");
+        if (v && atoi(v) > 0) { g_species = atoi(v); g_explicit = true; }
+        v = test_value("LARECOMP_WILDBATTLE_LEVEL", "wildlevel");
+        if (v && atoi(v) > 0) g_level = atoi(v);
+    }
     if (getenv("LARECOMP_WILDBATTLE_MAX")) g_max = atoi(getenv("LARECOMP_WILDBATTLE_MAX"));
     if (getenv("LARECOMP_WILDBATTLE_A6")) g_a6 = atoi(getenv("LARECOMP_WILDBATTLE_A6"));
     if (getenv("LARECOMP_WILDBATTLE_MOVES")) {
@@ -2622,6 +2636,7 @@ static void hook_all(void) {
             for (size_t i = 0; i < sizeof k_cap_states / sizeof *k_cap_states; i++) rt_register_fnhook(GUEST_ADDRESS(k_cap_states[i]), capstate_hook);
         if (rt_game_build_full()) rt_register_fnhook(EFFECT_LOAD, effect_load_hook), rt_register_fnhook(SEQ_PLAY, seq_play_hook), rt_register_fnhook(SEQ_REQUEST, seq_request_hook), rt_register_fnhook(MSG_WAIT, throw_wait_hook), rt_register_fnhook(BALL_ANMCFG, ball_anmcfg_hook);
         if (rt_game_build_full()) rt_register_fnhook(BATTLE_POCKET, battle_pocket_hook), rt_register_fnhook(BAG_FRAME_NEW, bag_frame_hook), rt_register_fnhook(BAG_LISTS, bag_lists_hook), rt_register_fnhook(BALL_ACT, ball_act_hook);
+        if (rt_game_build_full()) berry_effects_configure();  // (runtime/hle/berry_effects.c: the Nanab's Exp. Points)
     }
     if (getenv("LARECOMP_WILDBATTLE_MENULOG")) { rt_register_fnhook(CMD_FRAME_NEW, cmdframe_hook); rt_register_fnhook(CMD_EVENT, cmdevent_hook); }
 #ifdef _WIN32

@@ -1,7 +1,14 @@
-Cerulean 1.3
+Cerulean 1.4
 
-- Vibration: the game's rumble now plays on your controller, or on the device's own motor when there is none. A Nintendo Switch controller on USB gets full HD rumble. Devices whose motor is only on or off now get lighter pulses for light rumble instead of a full buzz. Turn it off with the sidebar's Vibration switch.
-- An external controller now takes priority over the device's built-in one.
-- Trainer battles at 60 fps: fixed the flickering strip during the trainer's slide-in.
-- Model and texture mods (experimental): Import a mod in the sidebar now takes any .zip with a romfs folder, not only Let's Go Polished. Mods that change gameplay are refused. They may crash, especially with Traditional Wild Battle or Catching on.
-- Game picker: a Mods screen (X / Y, or hold a game) turns all mods off or removes one, so a mod that keeps the game from starting can be undone.
+- Game picker: the carts are shown like a Switch's, with a list of options beside them: Play, Save data, Game storage, Mods, Set up again, Import a GPU driver and Licenses.
+- Cart art: each cart shows its game's title logo and home-screen icon once they are made.
+- Home-screen shortcuts open a cart directly. Polished Pikachu and Enhanced Eevee get their own carts once their mod is imported.
+- Game storage: games can be installed to, and moved between, internal storage, a microSD card and a folder you choose (from a contributor's pull request).
+- Traditional Wild Battle Mode: a ball on a wild Pokémon's plate shows when you have caught that species before.
+- Traditional Wild Battle Mode: Razz Berry raises the catch rate x1.5 for 3 turns. Silver Razz Berry x2.25, Golden Razz Berry x4.
+- Traditional Wild Battle Mode: Nanab Berry raises the Exp. Points gained at the end of a battle by 20%. Silver Nanab Berry 40%, Golden Nanab Berry 60%. Applies whether the wild Pokémon faints or is caught.
+- Traditional Wild Battle Mode: Pinap Berry, Silver Pinap Berry and Golden Pinap Berry set the grade of the capture's rewards.
+- Trainer battles at 60 fps: the slide-in strip and the Pokémon's send-out no longer flicker or pop.
+- Cutscene in-between images at 60 fps: experimental and off by default. Turn it on under Display in the sidebar, with the 60 FPS setting.
+- Issue reports: the game log records the files the game fails to open.
+- Android 10 to 12 (not yet tested on a device): the app installs from Android 10 now. The GPU needs Vulkan 1.3 with a custom Vulkan 1.3 driver, imported with Import a GPU driver in the game picker, or Vulkan 1.1 drivers that support dynamic rendering, synchronization2, extended dynamic state 1 and 2, timeline semaphores, depth-stencil resolve and create renderpass2.

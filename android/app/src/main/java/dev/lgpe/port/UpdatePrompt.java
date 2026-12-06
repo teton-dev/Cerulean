@@ -1,5 +1,6 @@
 package dev.lgpe.port;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
@@ -7,11 +8,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
+import android.os.Build;
 import android.util.Log;
 import android.widget.ProgressBar;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -23,7 +26,9 @@ import java.util.function.BooleanSupplier;
  * controller both work. UI thread only, apart from the work it hands to its own thread.
  */
 final class UpdatePrompt {
-    private static final String RESULT = "dev.lgpe.port.UPDATE_RESULT";
+    // The install's result comes back on an action only this prompt knows. Before Android 13 the receiver is exported,
+    // so a fixed action would let any app send it a result, and the confirm intent in one is started.
+    private final String resultAction = "dev.lgpe.port.UPDATE_RESULT." + UUID.randomUUID();
 
     private final Activity activity;
     private final BooleanSupplier idle;  // may a pop-up appear now (no game or setup starting or running)
@@ -39,7 +44,9 @@ final class UpdatePrompt {
         public void onReceive(Context c, Intent in) {
             int status = in.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                confirm = in.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+                // (the typed getter is Android 13's; below it the untyped one, deprecated there, still returns it)
+                confirm = Build.VERSION.SDK_INT >= 33 ? in.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
+                                                      : (Intent) in.getParcelableExtra(Intent.EXTRA_INTENT);
                 showConfirm();
             } else if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
                 // (success replaces the app, which ends it; aborted: the user said no)
@@ -160,15 +167,19 @@ final class UpdatePrompt {
         });
     }
 
+    // (below Android 13 there is no flag: the receiver is exported, and resultAction is what keeps other apps out)
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private void install(File apk) {
         if (!registered) {
-            activity.registerReceiver(results, new IntentFilter(RESULT), Context.RECEIVER_NOT_EXPORTED);
+            IntentFilter filter = new IntentFilter(resultAction);
+            if (Build.VERSION.SDK_INT >= 33) activity.registerReceiver(results, filter, Context.RECEIVER_NOT_EXPORTED);
+            else activity.registerReceiver(results, filter);
             registered = true;
         }
         Context app = activity.getApplicationContext();
         worker.execute(() -> {
             try {
-                Updater.install(app, apk, RESULT);
+                Updater.install(app, apk, resultAction);
             } catch (IOException | RuntimeException e) {
                 Log.w("lgpe", "updates: " + e);
                 activity.runOnUiThread(() -> failed(e.getMessage()));

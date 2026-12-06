@@ -361,10 +361,16 @@ static void rom_index(int fd) {
     extern bool catch_button_file(const char *path, const char *mod, const uint8_t *d, size_t n, uint8_t **out, size_t *outn);
     extern bool catch_button_failed(void);
     extern void catch_button_begin(void);
+    // The wild Pokémon's caught ball (runtime/hle/caught_icon.c): the plates' two files likewise, kept apart (sel 2).
+    extern bool caught_icon_file(const char *path, const uint8_t *d, size_t n, uint8_t **out, size_t *outn);
+    extern void caught_icon_begin(void);
+    extern bool caught_icon_files_ready(void);
+    extern void caught_icon_files_dropped(void);
     typedef struct { uint8_t *made, *orig; size_t made_n, orig_n; uint8_t sel; } Made;
     Made *mk = calloc(rom_nfiles, sizeof *mk);  // (all made first: served only if every one could be)
     if (wildbattle_enabled()) {
         catch_button_begin();
+        caught_icon_begin();
         int nmade = 0;
         for (int i = 0; i < rom_nfiles; i++) {
             if (strncmp(rom_files[i].path, "bin/app/battle/bin/", 19)) continue;
@@ -377,11 +383,16 @@ static void rom_index(int fd) {
             bool got = orig && mfd >= 0 && pread(mfd, orig, n, modded ? 0 : (off_t)rom_files[i].off) == (ssize_t)n;
             if (modded && mfd >= 0) close(mfd);
             if (got && catch_button_file(rom_files[i].path, modded ? host : NULL, orig, n, &mk[i].made, &mk[i].made_n)) mk[i].orig = orig, mk[i].orig_n = n, nmade++;
+            else if (got && caught_icon_file(rom_files[i].path, orig, n, &mk[i].made, &mk[i].made_n)) mk[i].orig = orig, mk[i].orig_n = n, mk[i].sel = 2;
             else free(orig);
         }
         if (catch_button_failed() || nmade != 11) {
-            for (int i = 0; i < rom_nfiles; i++) free(mk[i].made), free(mk[i].orig), mk[i] = (Made){0};
+            for (int i = 0; i < rom_nfiles; i++) if (mk[i].sel != 2) free(mk[i].made), free(mk[i].orig), mk[i] = (Made){0};
             LOG("[fs] the wild battles' menu: %d of 11 files made, the game's menu instead\n", nmade);
+        }
+        if (!caught_icon_files_ready()) {  // (both or neither: the archive's pane is found through the settings' hash)
+            for (int i = 0; i < rom_nfiles; i++) if (mk[i].sel == 2) free(mk[i].made), free(mk[i].orig), mk[i] = (Made){0};
+            caught_icon_files_dropped();
         }
         // the battle again after a capture: the wild Pokémon's entrance (its camera, 160 frames) one frame long
         for (int i = 0; i < rom_nfiles; i++) {
@@ -434,7 +445,7 @@ static void rom_index(int fd) {
             memcpy(full, made, made_n);
             free(made);
             ov[ov_n].mem = full, ov[ov_n].alt = orig, ov[ov_n].alt_size = orig_n, ov[ov_n].own = true;
-            LOG("[fs] %s: the wild battles' %s (%zu -> %zu bytes)\n", rom_files[i].path, mk[i].sel ? "quick opening" : "menu", orig_n, made_n);
+            LOG("[fs] %s: the wild battles' %s (%zu -> %zu bytes)\n", rom_files[i].path, mk[i].sel == 2 ? "caught ball" : mk[i].sel ? "quick opening" : "menu", orig_n, made_n);
         }
         ov_n++;
         ov_end = (ov_end + size + 0xF) & ~0xFull;
@@ -462,7 +473,8 @@ static void touch_pages(uint64_t addr, ssize_t n) {
 
 bool wildbattle_menu_active(void);  // runtime/hle/wildbattle.c
 bool wildbattle_quick_intro(void);
-static bool made_on(uint8_t sel) { return sel ? wildbattle_quick_intro() : wildbattle_menu_active(); }
+bool wildbattle_battle_running(void);
+static bool made_on(uint8_t sel) { return sel == 2 ? wildbattle_battle_running() : sel ? wildbattle_quick_intro() : wildbattle_menu_active(); }
 
 static ssize_t romfs_read(int fd, uint8_t *dst, uint64_t size, uint64_t off) {
     if (!ov_n) return pread(fd, dst, size, (off_t)off);

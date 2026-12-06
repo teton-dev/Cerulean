@@ -1,5 +1,6 @@
 package dev.lgpe.port;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -54,6 +55,7 @@ final class LogExporter {
      * Before the runtime starts (it truncates the log): when the last run ended in a fault not offered yet, its log
      * is moved to files/fault_log.txt and the reason is returned, else null.
      */
+    @SuppressLint("NewApi")  // (its exit is a record from lastGameExit: Android 11 and up, see there)
     static String stashPreviousFault(Context c) {
         File dir = c.getFilesDir(), marker = new File(dir, MARKER);
         long asked = readLong(new File(dir, ASKED)), id = 0;
@@ -195,7 +197,8 @@ final class LogExporter {
         } catch (Exception ignored) { }
         s.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
          .append(" (").append(Build.DEVICE).append(")\n");
-        s.append("SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');
+        if (Build.VERSION.SDK_INT >= 31)  // (the SoC's names are Android 12's)
+            s.append("SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');
         s.append("Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         java.io.File games = GameFolders.gamesDir(c);
         s.append("Game storage: ").append(games != null ? GameFolders.label(c, games) + " (" + games.getPath() + ")"
@@ -207,8 +210,13 @@ final class LogExporter {
 
     // ------------------------------------------------------------------ the last run
 
-    /** The game process's (":game") newest exit the system recorded, or null. */
+    /**
+     * The game process's (":game") newest exit the system recorded, or null. ApplicationExitInfo is Android 11's: below
+     * it there is none, and the crash marker alone is the record. The helpers that read an exit are annotated
+     * NewApi-suppressed because they only run on a record this returns, which needs Android 11.
+     */
     private static ApplicationExitInfo lastGameExit(Context c) {
+        if (Build.VERSION.SDK_INT < 30) return null;
         try {
             ActivityManager am = c.getSystemService(ActivityManager.class);
             List<ApplicationExitInfo> list = am.getHistoricalProcessExitReasons(c.getPackageName(), 0, 16);
@@ -220,6 +228,7 @@ final class LogExporter {
         return null;
     }
 
+    @SuppressLint("NewApi")  // (see lastGameExit)
     private static boolean isFault(ApplicationExitInfo e) {
         int r = e.getReason();
         return r == ApplicationExitInfo.REASON_CRASH || r == ApplicationExitInfo.REASON_CRASH_NATIVE
@@ -228,12 +237,14 @@ final class LogExporter {
 
     // The runtime's crash handler ends in abort() and the system records that as SIGNALED with status 6, not as
     // CRASH_NATIVE. SIGKILL (the sidebar's process restart, the low-memory killer) is not a fault.
+    @SuppressLint("NewApi")  // (see lastGameExit)
     private static boolean fatalSignal(ApplicationExitInfo e) {
         if (e.getReason() != ApplicationExitInfo.REASON_SIGNALED) return false;
         int s = e.getStatus();
         return s == 4 || s == 6 || s == 7 || s == 8 || s == 11;  // ILL ABRT BUS FPE SEGV
     }
 
+    @SuppressLint("NewApi")  // (see lastGameExit)
     private static String describe(ApplicationExitInfo e) {
         String what;
         switch (e.getReason()) {
@@ -247,6 +258,7 @@ final class LogExporter {
         return "Android: " + what + " at " + when + (d != null && !d.isEmpty() ? ": " + d : "");
     }
 
+    @SuppressLint("NewApi")  // (see lastGameExit)
     private static byte[] readTrace(ApplicationExitInfo e) {
         try (InputStream in = e.getTraceInputStream()) {
             if (in == null) return null;

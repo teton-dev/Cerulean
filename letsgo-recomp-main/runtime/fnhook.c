@@ -74,6 +74,11 @@ static const uint64_t k_pikachu_100[][2] = {
     {GUEST_ADDRESS(0x700002ee60), GUEST_ADDRESS(0x700002ee60)}, {GUEST_ADDRESS(0x70005ed180), GUEST_ADDRESS(0x70005ed120)}, {GUEST_ADDRESS(0x7000663710), GUEST_ADDRESS(0x70006636b0)},
     {GUEST_ADDRESS(0x7000624cc0), GUEST_ADDRESS(0x7000624c60)}, {GUEST_ADDRESS(0x70005e16b0), GUEST_ADDRESS(0x70005e1650)}, {GUEST_ADDRESS(0x70005e30f0), GUEST_ADDRESS(0x70005e3090)}, {GUEST_ADDRESS(0x7000644c90), GUEST_ADDRESS(0x7000644c30)},
     {GUEST_ADDRESS(0x70005e3000), GUEST_ADDRESS(0x70005e2fa0)}, {GUEST_ADDRESS(0x70001c3fb0), GUEST_ADDRESS(0x70001c3f80)}, {GUEST_ADDRESS(0x700092b9f0), GUEST_ADDRESS(0x700092ba00)},
+    // (caught_icon.c: the plate's update, its Pokémon, the species, the Pokédex's caught bit, a pane's set-visible)
+    {GUEST_ADDRESS(0x7000ac3b20), GUEST_ADDRESS(0x7000ac3b30)}, {GUEST_ADDRESS(0x7000abe7a0), GUEST_ADDRESS(0x7000abe7b0)}, {GUEST_ADDRESS(0x70009e3720), GUEST_ADDRESS(0x70009e3730)},
+    {GUEST_ADDRESS(0x70001d02b0), GUEST_ADDRESS(0x70001d0280)}, {GUEST_ADDRESS(0x700036bf30), GUEST_ADDRESS(0x700036bed0)},
+    {GUEST_ADDRESS(0x7000a11a30), GUEST_ADDRESS(0x7000a11a40)}, {GUEST_ADDRESS(0x700082d4f0), GUEST_ADDRESS(0x700082d520)},  // (berry_effects.c: the battle's and the capture's Exp. Points)
+    {GUEST_ADDRESS(0x70001c9490), GUEST_ADDRESS(0x70001c9460)},  // (berry_effects.c: the Bag's take)
 };
 // Let's Go Eevee 1.0.2 (the update: the code moved by up to -0x130; the data, globals and GOT slots are where they
 // were). The four not unique by addrmap (two destructors, the factory, the frame constructor) by their neighbours' offset,

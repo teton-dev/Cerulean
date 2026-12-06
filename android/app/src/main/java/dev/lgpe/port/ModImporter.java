@@ -167,7 +167,7 @@ final class ModImporter {
     private static Result importFrom(Context ctx, Source src, String file, boolean pikachu) {
         // (many mods are shared as .rar or .7z, which Android can't unpack)
         try (InputStream in = src.open()) {
-            byte[] m = in.readNBytes(4);
+            byte[] m = Streams.readUpTo(in, 4);
             if (m.length == 4 && (m[0] == 'R' && m[1] == 'a' && m[2] == 'r' && m[3] == '!'
                                   || m[0] == '7' && m[1] == 'z' && m[2] == (byte) 0xBC && m[3] == (byte) 0xAF))
                 return fail("This is a .rar or .7z archive. Unpack it and make a .zip of it, with its romfs folder.");

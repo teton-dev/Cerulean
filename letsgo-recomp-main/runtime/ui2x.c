@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "gamesetup.h"  // (GAME_BUILD_*: the cart logo is the game's own)
 #include "hle.h"
 #include "platform.h"
 #include "settings.h"
@@ -447,6 +448,28 @@ static bool romfs_each_arc(FILE *f, void (*fn)(FILE *f, const char *path, uint64
 }
 
 typedef struct { uint64_t done, total; uint32_t written, skipped; } ExtractCtx;
+
+// The BNTX files of a SARC archive (d, size bytes): fn gets each one's bytes, read in place
+typedef void (*BntxFn)(const uint8_t *b, uint64_t bsize, void *u);
+static void each_bntx(const uint8_t *d, uint64_t size, BntxFn fn, void *u) {
+    uint16_t hlen = *(uint16_t *)(d + 4);
+    uint32_t data_off = *(uint32_t *)(d + 0x0C);
+    if (hlen + 12u > size) return;
+    uint16_t n = *(uint16_t *)(d + hlen + 6);
+    for (uint32_t i = 0; i < n && hlen + 12 + i * 16 + 16 <= size; i++) {
+        const uint32_t *node = (const uint32_t *)(d + hlen + 12 + i * 16);
+        uint64_t s = (uint64_t)data_off + node[2], e = (uint64_t)data_off + node[3];
+        if (e > size || s + 4 > e || memcmp(d + s, "BNTX", 4)) continue;
+        fn(d + s, e - s, u);
+    }
+}
+
+static void extract_bntx(const uint8_t *b, uint64_t bs, void *u) {
+    ExtractCtx *x = u;
+    for (uint64_t o = 0; o + 4 <= bs; o++)  // (each texture's BRTI block)
+        if (b[o] == 'B' && !memcmp(b + o, "BRTI", 4) && texture_to_png(b, bs, o, &x->skipped)) x->written++;
+}
+
 static void extract_arc(FILE *f, const char *path, uint64_t off, uint64_t size, void *u) {
     ExtractCtx *x = u;
     x->done += size;
@@ -454,21 +477,81 @@ static void extract_arc(FILE *f, const char *path, uint64_t off, uint64_t size, 
     if (size < 16 || size > (256u << 20)) return;
     uint8_t *d = malloc(size);
     if (!d || fseeko(f, (off_t)off, SEEK_SET) || fread(d, 1, size, f) != size || memcmp(d, "SARC", 4)) { free(d); return; }
-    uint16_t hlen = *(uint16_t *)(d + 4);
-    uint32_t data_off = *(uint32_t *)(d + 0x0C);
-    if (hlen + 12u > size) { free(d); return; }
-    uint16_t n = *(uint16_t *)(d + hlen + 6);
-    for (uint32_t i = 0; i < n && hlen + 12 + i * 16 + 16 <= size; i++) {
-        const uint32_t *node = (const uint32_t *)(d + hlen + 12 + i * 16);
-        uint64_t s = (uint64_t)data_off + node[2], e = (uint64_t)data_off + node[3];
-        if (e > size || s + 4 > e || memcmp(d + s, "BNTX", 4)) continue;
-        const uint8_t *b = d + s;
-        uint64_t bs = e - s;
-        for (uint64_t o = 0; o + 4 <= bs; o++)  // (each texture's BRTI block)
-            if (b[o] == 'B' && !memcmp(b + o, "BRTI", 4) && texture_to_png(b, bs, o, &x->skipped)) x->written++;
-    }
+    each_bntx(d, size, extract_bntx, x);
     free(d);
     (void)path;
+}
+
+// ================================================================== the cart's art
+int rt_game_build(void);  // fnhook.c: which game is running (GAME_BUILD_*)
+// The title screen's logo, the picker's cart art: the game's own texture, decoded from the player's romfs.bin into
+// cart_logo.png in the data root (the working directory). Nothing from the game ships with the app.
+#define LOGO_PNG "cart_logo.png"
+// The English title screen archive and its logo texture of each game (p: Pikachu, v: Eevee). The base archives
+// (title_p_00.arc, title_v_00.arc) hold the Japanese logo under the same texture names.
+typedef struct { const char *arc, *texture; } LogoSource;
+static const LogoSource LOGO_PIKACHU = {"bin/app/title/bin/title_p_00_eng.arc", "title_logo_p_00"};
+static const LogoSource LOGO_EEVEE = {"bin/app/title/bin/title_v_00_eng.arc", "title_logo_v_00"};
+typedef struct { const char *out; LogoSource src; bool done; } LogoCtx;
+
+// The BRTI at o has the name: a u16 length and the characters, at the pointer at +0x60. A usage suffix follows a '^'
+// (title_logo_00^u).
+static bool brti_named(const uint8_t *b, uint64_t bsize, uint64_t o, const char *name) {
+    if (o + 0x68 > bsize) return false;
+    uint64_t no = *(const uint64_t *)(b + o + 0x60);
+    if (no + 2 > bsize) return false;
+    uint16_t len = *(const uint16_t *)(b + no);
+    size_t n = strlen(name);
+    return no + 2 + len <= bsize && len >= n && !memcmp(b + no + 2, name, n) && (len == n || b[no + 2 + n] == '^');
+}
+
+static void logo_bntx(const uint8_t *b, uint64_t bsize, void *u) {
+    LogoCtx *x = u;
+    for (uint64_t o = 0; !x->done && o + 4 <= bsize; o++) {
+        if (b[o] != 'B' || memcmp(b + o, "BRTI", 4) || !brti_named(b, bsize, o, x->src.texture)) continue;
+        Decoded d;
+        uint32_t skipped = 0;
+        uint8_t *px = decode_texture(b, bsize, o, &d, &skipped);
+        if (!px) {
+            LOG("[cart] the title logo could not be decoded (%u texture formats skipped)\n", skipped);
+            return;
+        }
+        x->done = stbi_write_png(x->out, (int)d.w, (int)d.h, 4, px, (int)d.pw * 4) != 0;
+        free(px);
+    }
+}
+
+static void logo_arc(FILE *f, const char *path, uint64_t off, uint64_t size, void *u) {
+    LogoCtx *x = u;
+    if (x->done || strcmp(path, x->src.arc) || size < 16 || size > (256u << 20)) return;
+    uint8_t *d = malloc(size);
+    if (!d || fseeko(f, (off_t)off, SEEK_SET) || fread(d, 1, size, f) != size || memcmp(d, "SARC", 4)) { free(d); return; }
+    each_bntx(d, size, logo_bntx, u);
+    free(d);
+}
+
+// Makes <game_dir>/cart_logo.png from <game_dir>/romfs.bin, unless it is there already (the game's boot calls this).
+// game_dir is the game's folder: the data root of a game on Android, <data root>/extracted on the desktop.
+bool cart_logo_export(const char *game_dir) {
+    char png[1024], tmp[1100], romfs_path[1024];
+    snprintf(png, sizeof png, "%s/" LOGO_PNG, game_dir);
+    snprintf(tmp, sizeof tmp, "%s.tmp", png);
+    snprintf(romfs_path, sizeof romfs_path, "%s/romfs.bin", game_dir);
+    if (is_file(png)) return true;
+    FILE *f = fopen(romfs_path, "rb");
+    if (!f) { LOG("[cart] no %s: no title logo for the cart\n", romfs_path); return false; }
+    int build = rt_game_build();
+    bool eevee = build == GAME_BUILD_EEVEE_100 || build == GAME_BUILD_EEVEE_102;
+    LogoCtx x = {tmp, eevee ? LOGO_EEVEE : LOGO_PIKACHU, false};
+    romfs_each_arc(f, logo_arc, &x, NULL);
+    fclose(f);
+    if (!x.done || rename(tmp, png)) {
+        remove(tmp);
+        LOG("[cart] no title logo written from %s (%s in %s)\n", romfs_path, x.src.texture, x.src.arc);
+        return false;
+    }
+    LOG("[cart] title logo written to %s\n", png);
+    return true;
 }
 
 // ================================================================== step 4: compressed into the pack

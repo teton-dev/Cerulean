@@ -1479,30 +1479,31 @@ static uint64_t fx_frame(void) { return renderer_present_count() + ip_replays + 
 bool vk_interp_enabled(void) { return ip_enabled(); }  // (cmdbuf.c: hooks the game's object draw functions)
 static bool ip_enabled(void) {
     // Frame generation (F12 menu, frame_gen = 2 / 3 / 4): everywhere, k images per frame (ip_images). Without it, the
-    // 60 fps mode (runtime/hle/fps60.c): the world at 60 natively; menus, the Pokédex, battles and captures at the game's
-    // 30, as on the console. (Menus had the in-between image until 0.7.6: identical icons - the towns on the Pokédex's
-    // habitat map, the save screen's badges - were paired across frames with the wrong copy and drawn halfway between
-    // the two. LARECOMP_FPS60_MENU_INTERP=1 brings it back, to compare.) LARECOMP_INTERP=1 (research): always on.
+    // 60 fps mode (runtime/hle/fps60.c): the world, menus, conversations, battles and captures at 60 natively; cutscenes
+    // at the game's 30 with the in-between image (ip_scene_fill). (Menus had the in-between image until 0.7.6: identical
+    // icons - the towns on the Pokédex's habitat map, the save screen's badges - were paired across frames with the wrong
+    // copy and drawn halfway between the two.) LARECOMP_INTERP=1 (research): always on.
     if (ip_on == -1) ip_on = getenv("LARECOMP_INTERP") ? atoi(getenv("LARECOMP_INTERP")) : 0;
-    static int menu_interp = -1;
-    if (menu_interp < 0) menu_interp = getenv("LARECOMP_FPS60_MENU_INTERP") != NULL;
-    extern bool fps60_menu(void);
-    return g_settings.frame_gen >= FG_AUTO || ip_on > 0 || (menu_interp && fps60_menu()) || ip_scene_fill();
+    return g_settings.frame_gen >= FG_AUTO || ip_on > 0 || ip_scene_fill();
 }
-// The 60 fps mode's scenes at the game's own 30 (scene_interp, on by default; L8 stage 6): menus, battles, captures and
-// cutscenes count frames of their own, so their logic stays at 30 - and they are shown at the world's rate with the
-// re-rendered in-between images (vk_interp_*: the frame's lists run again with the constants halfway, the 3D objects
-// paired across frames). The world, at its native rate, records nothing. RP6, the catch tutorial: 60.00 images a second,
-// no cadence breaks, 24.4 ms of GPU per 33.3 ms game frame at 475 MHz.
+// The 60 fps mode's scenes at the game's own 30: they count frames of their own, so their logic stays at 30 - and they
+// are shown at the world's rate with the re-rendered in-between images (vk_interp_*: the frame's lists run again with
+// the constants halfway, the 3D objects paired across frames). The world, at its native rate, records nothing.
+// Two settings, by the scene's kind:
+// - cutscene_interp (on by default): cutscenes - the world stopped, no battle, capture, menu or conversation textbox
+//   (fps60_menu; those others run at 60 natively, fps60.c scene60). A cutscene takes no input, and its logic and
+//   animation stay exactly the game's.
+// - scene_interp (off by default): battles and captures when they are not at 60 natively (LARECOMP_FPS60_SCENE=0).
+//   Never both ways at once: with scene60 these images on top of the natively smoothed ones broke the trainer slide-in
+//   (2026-11-25) - fps60_world() is true there, so nothing is filled.
+// RP6, the catch tutorial: 60.00 images a second, no cadence breaks, 24.4 ms of GPU per 33.3 ms game frame at 475 MHz.
 static void ip_fill_watch(void);
 static bool ip_fill_paused;
 static bool ip_scene_fill(void) {
     extern bool fps60_enabled(void), fps60_world(void), game_title(void);
-    // (not cutscenes and menus - the world stopped, no battle or capture: cutscenes shown at the game's 30 as they are,
-    // menus at 60 natively - fps60.c g_scene60, g_menu_open; the re-rendered images paired objects across frames, the
-    // same trouble as the menus' before 0.7.6)
     extern bool fps60_menu(void);
-    if (!(g_settings.scene_interp && g_settings.frame_gen == 0 && fps60_enabled() && !fps60_world() && !game_title()) || fps60_menu()) return false;
+    if (!(g_settings.frame_gen == 0 && fps60_enabled() && !fps60_world() && !game_title())) return false;
+    if (!(fps60_menu() ? g_settings.cutscene_interp : g_settings.scene_interp)) return false;
     static uint64_t seen = ~0ull;
     if (renderer_present_count() != seen) seen = renderer_present_count(), ip_fill_watch();
     return !ip_fill_paused;
@@ -4199,6 +4200,12 @@ static void ob_report(void) {
     ob_n_world = ob_n_world_ch = ob_n_world_cut = ob_n_world_kept = ob_n_pal = ob_n_pal_ch = ob_n_pal_cut = ob_n_pal_new = ob_n_pal_share = 0;
 }
 #define OB_JUMP 300.0f
+// A scale that steps by more than this ratio in one update is a switch, not a movement: when a battle's send-out
+// sequence ends, the Pokemon's size moves from its bones to its world matrix in one update (Pikachu: the world
+// matrix 1.0 -> 1.65, the bones the other way), the same size on screen. Each shown halfway, the product was 6 %
+// too large: the Pokemon a size bigger for one image as it settles (RP6, 2026-12-05). Under the ratio the error of
+// such a switch is below 0.25 %.
+#define OB_SCALE_JUMP 1.1f
 // a rotation (3 columns of 3) <-> a quaternion (x, y, z, w)
 static void ob_quat(const float *r, float *q) {
     float m00 = r[0], m10 = r[1], m20 = r[2], m01 = r[3], m11 = r[4], m21 = r[5], m02 = r[6], m12 = r[7], m22 = r[8];
@@ -4209,7 +4216,8 @@ static void ob_quat(const float *r, float *q) {
     else { s = sqrtf(1.0f + m22 - m00 - m11) * 2; q[3] = (m10 - m01) / s; q[0] = (m02 + m20) / s; q[1] = (m12 + m21) / s; q[2] = 0.25f * s; }
 }
 // The matrix halfway from a to b (4x4 column-major, affine): the position halfway, the rotation halfway round (not
-// through: a spinning ball keeps its size), the scales halfway. false: not such a matrix, or a jump - b is shown.
+// through: a spinning ball keeps its size), the scales halfway. false: not such a matrix, or a jump (in place or in
+// size, OB_SCALE_JUMP) - b is shown.
 static bool ob_mid(const float *a, const float *b, float *o) {
     for (int i = 0; i < 16; i++) if (!isfinite(a[i]) || !isfinite(b[i])) return false;
     if (a[3] != 0 || a[7] != 0 || a[11] != 0 || a[15] != 1 || b[3] != 0 || b[7] != 0 || b[11] != 0 || b[15] != 1) return false;
@@ -4223,6 +4231,9 @@ static bool ob_mid(const float *a, const float *b, float *o) {
         if (sa[c] < 1e-6f || sb[c] < 1e-6f) { rot = false; break; }
         for (int r = 0; r < 3; r++) ra[c * 3 + r] = a[c * 4 + r] / sa[c], rb[c * 3 + r] = b[c * 4 + r] / sb[c];
     }
+    if (rot)
+        for (int c = 0; c < 3; c++)
+            if (sb[c] > sa[c] * OB_SCALE_JUMP || sa[c] > sb[c] * OB_SCALE_JUMP) return false;
     if (rot) {  // (a mirrored or sheared one: by its numbers)
         float da = ra[0] * (ra[4] * ra[8] - ra[5] * ra[7]) - ra[3] * (ra[1] * ra[8] - ra[2] * ra[7]) + ra[6] * (ra[1] * ra[5] - ra[2] * ra[4]);
         float db = rb[0] * (rb[4] * rb[8] - rb[5] * rb[7]) - rb[3] * (rb[1] * rb[8] - rb[2] * rb[7]) + rb[6] * (rb[1] * rb[5] - rb[2] * rb[4]);
@@ -4441,6 +4452,64 @@ static bool ob_palette(uint64_t addr, uint32_t size, VkSpan *span) {
     return true;
 }
 
+// An effect draw's emitter matrices (the particle system's draws: vertex cbuf 10 of 192 bytes; words 16 - 31 the
+// emitter's world matrix with its scale and 32 - 47 the same without, both row-major). The game moves an emitter in
+// its logic, so it steps on one image of two, like the objects above - and an emitter that follows the camera (a
+// trainer battle's slide-in: the streaks, the haze and the glow, seven draws) slid against the camera shown at 60, a
+// strip of the screen without them on every other image. Shown the way ob_world shows an object: halfway between its
+// last two states on the image it stepped in. An effect's draws are told apart by their order among the draws of
+// their fragment program (their vertex buffers alternate, so ob_key differs from one image to the next); an emitter
+// that ends shifts the order for the rest, which ob_mid's jump limits then show as they are.
+// The emitter matrices this draw is shown with (32 floats for words 16 - 47), or NULL: the game's
+#define EF_SLOTS 512
+typedef struct { uint64_t key, frame; float cur[32], out[32]; bool have, changed; } EfSlot;
+static const float *ef_world(const float *cb) {
+    static EfSlot *ef, *draw_slot;
+    static uint64_t draw_key, draw_frame, occ_frame, occ_hash[64];
+    static uint16_t occ_n[64];
+    if (!ef) ef = calloc(EF_SLOTS, sizeof *ef);
+    if (!ef) return NULL;
+    uint64_t f = renderer_present_count();
+    if (!(draw_slot && draw_key == ob_key && draw_frame == f)) {  // (not this draw's cbufs asked for again)
+        if (f != occ_frame) occ_frame = f, memset(occ_hash, 0, sizeof occ_hash);
+        uint64_t h = g_cur_fs_hash ? g_cur_fs_hash : 1;
+        uint32_t s = (uint32_t)(h >> 16) % 64;
+        for (int probe = 0; probe < 64 && occ_hash[s] && occ_hash[s] != h; probe++) s = (s + 1) % 64;
+        if (occ_hash[s] != h) {
+            if (occ_hash[s]) return NULL;  // (more programs than the table holds)
+            occ_hash[s] = h, occ_n[s] = 0;
+        }
+        uint64_t key = (h ^ (uint64_t)occ_n[s]++) * 0x100000001B3ull;
+        if (!key) key = 1;
+        draw_slot = NULL, draw_key = ob_key, draw_frame = f;
+        uint32_t e = (uint32_t)(key >> 20) % EF_SLOTS;
+        for (int probe = 0; probe < 32; probe++, e = (e + 1) % EF_SLOTS) {
+            if (ef[e].key == key) { draw_slot = &ef[e]; break; }
+            if (!ef[e].key || ef[e].frame + 120 < f) { memset(&ef[e], 0, sizeof ef[e]); ef[e].key = key; draw_slot = &ef[e]; break; }
+        }
+        if (!draw_slot) return NULL;
+    }
+    EfSlot *o = draw_slot;
+    const float *now = cb + 16;
+    if (o->have && o->frame == f) return o->changed ? o->out : NULL;
+    bool cont = o->have && o->frame + 1 == f;
+    o->changed = false;
+    if (cont && memcmp(now, o->cur, sizeof o->cur)) {
+        o->changed = true;
+        for (int m = 0; m < 2 && o->changed; m++) {
+            float a[16], bm[16], mid[16];
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++) a[c * 4 + r] = o->cur[m * 16 + r * 4 + c], bm[c * 4 + r] = now[m * 16 + r * 4 + c];
+            if (!ob_mid(a, bm, mid)) { o->changed = false; break; }
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++) o->out[m * 16 + r * 4 + c] = mid[c * 4 + r];
+        }
+    }
+    memcpy(o->cur, now, sizeof o->cur);
+    o->frame = f, o->have = true;
+    return o->changed ? o->out : NULL;
+}
+
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
     if (k == 0) {
@@ -4514,30 +4583,14 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         }
         if (skinned_vs) g_exp_count[2]++;
     }
-    // The trainer slide-in's two streak quads (fragment programs d182... and 7b86...) are attached to the camera and their matrix (vertex cbuf 10, words 16 - 63) steps once per
-    // logic update, i.e. at 30 a second while fps60.c's camera blend moves the view at 60: the streaks flickered against the trainer. Like the objects (ob_world), the matrix
-    // is shown halfway between the last two logic states on the update's own present; the held present shows the real one.
-    extern bool fps60_scene60_active(void);
-    if (stage == 0 && k == 10 && size >= 48 * 4 && size <= 0x200 && fps60_scene60_active() &&
-        (g_cur_fs_hash == 0xd182ecd7604c2ba3ull || g_cur_fs_hash == 0x7b86f76c3fc7e7b8ull)) {
-        static struct { uint64_t frame; float cur[48], mid[48]; bool have, shown; } qs[2];
-        int ix = g_cur_fs_hash == 0x7b86f76c3fc7e7b8ull;
-        const float *m = (const float *)(uintptr_t)r.addr;
-        uint64_t f = renderer_present_count();
-        if (!(qs[ix].have && qs[ix].frame == f)) {
-            qs[ix].shown = false;
-            // (the update shows as a step in the translation words 17 - 19; a step over 200 units is a cut: shown as it is)
-            if (qs[ix].have && qs[ix].frame + 1 == f && memcmp(m + 17, qs[ix].cur + 1, 3 * sizeof(float)) && fabsf(m[19] - qs[ix].cur[3]) < 200.0f) {
-                for (int i = 0; i < 48; i++) qs[ix].mid[i] = 0.5f * (qs[ix].cur[i] + m[16 + i]);
-                qs[ix].shown = true;
-            }
-            memcpy(qs[ix].cur, m + 16, sizeof qs[ix].cur);
-            qs[ix].frame = f, qs[ix].have = true;
-        }
-        if (qs[ix].shown) {
-            uint8_t tmp[0x200];
-            memcpy(tmp, m, size);
-            memcpy(tmp + 16 * 4, qs[ix].mid, sizeof qs[ix].mid);
+    // (effects in a scene at 60: each emitter shown halfway between its last two states - ef_world above; off with the
+    // objects' own, debug.lgpe.objblend 0)
+    if (stage == 0 && k == 10 && size == 192 && size <= r.size && ob_key && !ipd) {
+        const float *em = ef_world((const float *)(uintptr_t)r.addr);
+        if (em) {
+            uint8_t tmp[192];
+            memcpy(tmp, (const void *)(uintptr_t)r.addr, size);
+            memcpy(tmp + 16 * 4, em, 32 * 4);
             return ubo_span(vk_transient_copy(tmp, size, 256), size);
         }
     }
@@ -9837,12 +9890,13 @@ bool vk_interp_begin(TexBackend *b, TexBackend **hold, uint64_t period) {
             acc[sl].changed += c, acc[sl].big += bg;
             changed += c, big += bg;
         }
-        extern bool fps60_menu(void);
-        bool menu = fps60_menu();  // (menus: the cut checks are for battles; a menu screen changes by large steps all the time)
+        // (a cutscene's camera cuts are caught here too: until 2026-12-05 these checks were skipped in the cutscene state,
+        // from when menus ran in it - their screens change by large steps all the time - and the image at a cut came out
+        // with the new camera and the objects halfway to their places in the new shot)
         static double obj_limit = -1;
         if (obj_limit < 0) obj_limit = getenv("LARECOMP_INTERP_OBJ_LIMIT") ? atof(getenv("LARECOMP_INTERP_OBJ_LIMIT")) : 0.4;
         for (int i = 0; i < IP_REJ; i++)
-            if (!menu && acc[i].obj && acc[i].changed >= 8 && (double)acc[i].big > obj_limit * (double)acc[i].changed) {
+            if (acc[i].obj && acc[i].changed >= 8 && (double)acc[i].big > obj_limit * (double)acc[i].changed) {
                 uint32_t sl = (uint32_t)((acc[i].obj >> 4) * 0x9E3779B1u) & (IP_REJ - 1);
                 while (ip_rej_obj[sl]) sl = (sl + 1) & (IP_REJ - 1);
                 ip_rej_obj[sl] = acc[i].obj;
@@ -9857,7 +9911,7 @@ bool vk_interp_begin(TexBackend *b, TexBackend **hold, uint64_t period) {
             LOG("[interp-cut] present %llu: objects %d rejected %d (%llu of %llu changed words; big %llu)\n",
                 (unsigned long long)renderer_present_count(), nobj, nrej, (unsigned long long)rej_changed, (unsigned long long)changed,
                 (unsigned long long)big);
-        if (!menu && changed && rej_changed * 10 > changed * 6) { ok = false; ip_rej[5]++; }
+        if (changed && rej_changed * 10 > changed * 6) { ok = false; ip_rej[5]++; }
     }
     if (flow_ok) {
         // Every present keeps N's image and makes its field (the next one moves from them); without N-1's, or after a

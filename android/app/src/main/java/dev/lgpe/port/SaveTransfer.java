@@ -51,7 +51,7 @@ final class SaveTransfer {
     static byte[] read(Context ctx, Uri from) throws IOException {
         try (InputStream in = ctx.getContentResolver().openInputStream(from)) {
             if (in == null) throw new IOException("Cannot open the chosen file");
-            byte[] data = in.readNBytes(SIZE + 1);
+            byte[] data = Streams.readUpTo(in, SIZE + 1);
             if (data.length != SIZE)
                 throw new IOException("Not a Let's Go save: savedata.bin is exactly " + SIZE + " bytes.");
             return data;

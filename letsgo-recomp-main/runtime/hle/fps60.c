@@ -586,14 +586,21 @@ static int cam_update_hook(Cpu *c, uint64_t addr) {
     if (!scene60_now() || off || cam < GUEST_ADDRESS(0x7000000000ull) || !full_build()) return 0;
     rt_call_original(c, addr);
     uint64_t f = renderer_game_frame() + 1;
-    int slot = -1, freei = 0;
+    // A slot for a camera not seen before: an unused one, else the one whose camera went longest without an update -
+    // never one followed in the last two updates. (Before: any slot whose camera had not moved for 600 updates, the
+    // last such one - with two cameras updated in turn and neither moving yet, each took the other's slot on every
+    // update, so neither was ever followed: the trainer slide-in's camera stepped at 30 while the streak quads were
+    // shown halfway, a strip without streaks on every other image.)
+    int slot = -1, freei = -1;
     for (int i = 0; i < 4; i++) {
         if (g_cam[i].have && g_cam[i].cam == cam) slot = i;
-        if (!g_cam[i].have || (!g_cam[i].shown && g_cam[i].moved + 600 < f)) freei = i;
+        else if (!g_cam[i].have) { if (freei < 0 || g_cam[freei].have) freei = i; }
+        else if (!g_cam[i].shown && g_cam[i].seen + 2 < f && (freei < 0 || (g_cam[freei].have && g_cam[i].seen < g_cam[freei].seen))) freei = i;
     }
     float *m[3];
     for (int k = 0; k < 3; k++) m[k] = (float *)(uintptr_t)(cam + g_cam_off[k]);
     if (slot < 0) {  // (a camera not seen before: remembered, shown as it is)
+        if (freei < 0) return 1;  // (four cameras in use: this one as the game moves it)
         slot = freei;
         g_cam[slot].cam = cam, g_cam[slot].have = true, g_cam[slot].moved = 0, g_cam[slot].shown = false, g_cam[slot].seen = f;
         for (int k = 0; k < 3; k++) memcpy(g_cam[slot].real[k], m[k], 64);

@@ -50,7 +50,7 @@ Pinap Berries haven't been tested.
 
 Some parts stay at the game's own 30 fps for now, because 60 causes larger bugs there:
 
-- **Cutscenes.** At 60, characters jumped and animations broke. 
+- **Cutscenes.** They stay at the game's 30 fps. An experimental option in the sidebar (Display, with 60 FPS on) shows in-between images at 60. It is off by default.
 - **Conversations and textboxes.** A 60 fps version exists, but its text still types unevenly, so it isn't available yet.
 - **The title screen and intro**, up to the first time you control your character.
 
@@ -82,7 +82,7 @@ You can also set the whole game to 30 fps in the sidebar, which uses less power.
 
 | | |
 | --- | --- |
-| **Device** | 64-bit ARM, Android 13 or newer, Vulkan 1.3, a Qualcomm Adreno GPU. Tested on the Retroid Pocket 6. |
+| **Device** | 64-bit ARM, Android 13 or newer, Vulkan 1.3, a Qualcomm Adreno GPU. Tested on the Retroid Pocket 6. Android 10 to 12 are untested: see the 1.4 patch notes for the GPU requirements. |
 | **Minimally tested** | Mali GPUs. |
 | **Game** | Let's Go, Pikachu! or Let's Go, Eevee! v1.0.0 (tested), from your own cartridge or eShop copy: `.xci`, `.nsp` or extracted files. |
 | **Keys** | For `.xci` / `.nsp`: your own console's `prod.keys` (an `.nsp` may also need `title.keys`). |

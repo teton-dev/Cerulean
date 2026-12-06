@@ -43,7 +43,7 @@ import java.util.List;
 final class CeruleanSidebar {
     interface Host {
         int state();                       // runtime/cerulean.c CER_* bits
-        void set(int which, boolean on);   // 0 wild battles, 1 catching, 2 60 fps, 3 handheld, 4 dynamic resolution, 5 fps counter, 6 Better Chaining, 7 vibration
+        void set(int which, boolean on);   // 0 wild battles, 1 catching, 2 60 fps, 3 handheld, 4 dynamic resolution, 5 fps counter, 6 Better Chaining, 7 vibration, 8 cutscene in-between images
         void opened(boolean open);
         String resolution();               // the render resolution now ("1920 × 1080 (100%)")
         String mods();                     // the active mods, '|' between them
@@ -65,7 +65,7 @@ final class CeruleanSidebar {
                      CER_IN_BATTLE = 32, CER_XBOX = 64, CER_FPS60 = 128, CER_HANDHELD = 256, CER_DYNRES = 512,
                      CER_MODS_CHANGED = 1024, CER_FPS_FORCED = 2048, CER_MOD_SAVE = 4096,
                      CER_SHOW_FPS = 8192, CER_CHAIN = 16384, CER_CHAIN_AVAILABLE = 32768,
-                     CER_VIBRATION = 65536;
+                     CER_VIBRATION = 65536, CER_CUTSCENE = 131072;
 
     private static final int ACCENT = 0xFF2A9DF4;      // cerulean
     private static final int PANEL = 0xF20E1824;       // deep navy, nearly opaque
@@ -350,7 +350,7 @@ final class CeruleanSidebar {
                    + "Battle Mode or Traditional Catching Mode on.";
         if ((state & CER_WILD) != 0)
             s += (state & CER_CATCH) != 0 ? " Both are on now." : " Traditional Wild Battle Mode is on now.";
-        return s + "\nIf the game won't start: on the first screen, hold the game (or press X / Y), then Mods.";
+        return s + "\nIf the game won't start: on the first screen, choose Mods beside the carts.";
     }
 
     /** Traditional Catching is on, but this boot has no CATCH button: it is made when the game starts. */
@@ -497,6 +497,10 @@ final class CeruleanSidebar {
                           : "The game's own 30 fps. Uses less power.";
         if ((state & CER_FPS_FORCED) != 0) fd += "\nOverridden now by the debug.lgpe.fps test property.";
         choiceRow("fps", "Frame rate", fd, "30 FPS", "60 FPS", fps60, on -> host.set(2, on));
+        Row cutscenes = switchRow("cutscenes", "Cutscene in-between images (experimental)",
+                  "Smooths cutscenes to 60 fps with in-between images. Needs the 60 FPS setting.",
+                  (state & CER_CUTSCENE) != 0, on -> host.set(8, on));
+        cutscenes.enabled = fps60;
         boolean handheld = (state & CER_HANDHELD) != 0;
         choiceRow("profile", "Profile",
                   handheld ? "The game runs as on the Switch's own screen: 720p, normal clocks."

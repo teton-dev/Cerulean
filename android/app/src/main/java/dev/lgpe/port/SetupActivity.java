@@ -12,7 +12,6 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.Environment;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.SpannableString;
@@ -23,8 +22,6 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -48,10 +45,15 @@ import java.util.Locale;
  * choice, "Custom folder…", asks for All files access (the system's own screen), then for the folder (the tree
  * picker; GameFolders.pickedFolder maps it to a path).
  *
- * Extras: "title" (pikachu / eevee: the slice picked), "update" (an installed game to bring up to date).
+ * Extras: "title" (pikachu / eevee: the cart's game), "update" (an installed game to bring up to date), "screen" (one
+ * page opened straight from the picker's options: SCREEN_*; its Back returns to the picker), "moveTo" (with the
+ * storage page: a games root of GameFolders.candidates to move to, asked first as from that page), "moveNow" (with
+ * "moveTo": the picker's options asked already, so the move starts at once and its progress shows).
  */
 public final class SetupActivity extends Activity {
-    static final String EXTRA_TITLE = "title", EXTRA_UPDATE = "update";
+    static final String EXTRA_TITLE = "title", EXTRA_UPDATE = "update", EXTRA_SCREEN = "screen", EXTRA_MOVE_TO = "moveTo",
+                        EXTRA_MOVE_NOW = "moveNow";
+    static final String SCREEN_SAVES = "saves", SCREEN_MODS = "mods", SCREEN_STORAGE = "storage";
     private static final int PICK_PACKAGE = 1, PICK_KEYS = 2, PICK_TITLE_KEYS = 3, PICK_FOLDER = 4, PICK_PC = 5,
                              EXPORT_SAVE = 6, IMPORT_SAVE = 7, ALL_FILES = 8, PICK_CUSTOM = 9;
     private enum Screen { CHOOSE, PACKAGE, FOLDER, UPDATE, SAVES, MODS, STORAGE, CONFIRM_MOVE, RUNNING, DONE, FAILED }
@@ -126,6 +128,7 @@ public final class SetupActivity extends Activity {
         SetupStatus s = SetupStatus.read(this);
         if (s.alive()) show(Screen.RUNNING);
         else if (s.died() || (!s.seen && s.finished > 0)) show(s.succeeded() ? Screen.DONE : Screen.FAILED);
+        else if (screen == null && getIntent().hasExtra(EXTRA_SCREEN)) openPage(getIntent().getStringExtra(EXTRA_SCREEN));
         else if (screen == null && autoUpdate()) start("update");
         else if (screen == null || screen == Screen.RUNNING || screen == Screen.DONE || screen == Screen.FAILED)
             show(autoUpdate() ? Screen.UPDATE : Screen.CHOOSE);
@@ -139,15 +142,33 @@ public final class SetupActivity extends Activity {
     }
 
     private void fullscreen() {
-        WindowInsetsController c = getWindow().getInsetsController();
-        if (c != null) {
-            c.hide(WindowInsets.Type.systemBars());
-            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        }
+        Immersive.hideSystemBars(getWindow());
     }
 
     // ------------------------------------------------------------------ the screens
+    /** A page opened straight from the picker (EXTRA_SCREEN): no screen to go back to, so its Back leaves. */
+    private void openPage(String page) {
+        savesFrom = modsFrom = storageFrom = null;
+        if (SCREEN_SAVES.equals(page)) show(Screen.SAVES);
+        else if (SCREEN_MODS.equals(page)) show(Screen.MODS);
+        else if (!SCREEN_STORAGE.equals(page)) throw new IllegalArgumentException("SetupActivity: unknown page " + page);
+        else {
+            show(Screen.STORAGE);
+            String to = getIntent().getStringExtra(EXTRA_MOVE_TO);
+            if (to != null)  // (only a place the storage page itself offers)
+                for (GameFolders.Candidate k : GameFolders.candidates(this)) {
+                    if (!k.games.getAbsolutePath().equals(to)) continue;
+                    if (getIntent().getBooleanExtra(EXTRA_MOVE_NOW, false)) {  // (asked in the picker's options already)
+                        moveTarget = k.games;
+                        moveGames();
+                    } else chooseStorage(k.games, k.label);
+                }
+        }
+    }
+
+    /** next null: the page was opened straight from the picker, and leaving it returns there. */
     private void show(Screen next) {
+        if (next == null) { leave(); return; }
         screen = next;
         handler.removeCallbacks(poll);
         if (next == Screen.RUNNING) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -364,8 +385,9 @@ public final class SetupActivity extends Activity {
         else {
             storageMessage = "Your games will be set up on " + label + ".";
             if (current != null) new Thread(() -> {  // (a setup that didn't finish left its work folder on the old root)
-                if (SetupStatus.read(this).alive()) return;  // (one that started since is using it)
-                try { GameFolders.deleteTree(this, new java.io.File(current, GameFolders.STAGING)); } catch (java.io.IOException e) {
+                try (GameFolders.StorageLock held = GameFolders.tryLockStorage(this)) {  // (none while a setup or move runs)
+                    if (held != null) GameFolders.deleteTree(this, new java.io.File(current, GameFolders.STAGING));
+                } catch (java.io.IOException e) {
                     android.util.Log.w("LGPE", "storage: " + e);
                 }
             }, "lgpe-storage").start();
@@ -382,7 +404,7 @@ public final class SetupActivity extends Activity {
     /** "Custom folder…": All files access first (the system's screen for this app), then the folder to use. */
     private void chooseCustom() {
         storageMessage = busyMessage();
-        if (storageMessage == null && !Environment.isExternalStorageManager()) {
+        if (storageMessage == null && !GameFolders.hasAllFilesAccess()) {
             customPending = true;
             try {
                 startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -536,7 +558,7 @@ public final class SetupActivity extends Activity {
         super.onActivityResult(code, result, data);
         if (code == ALL_FILES) {  // (no result code: the player just comes back from the system's screen)
             screen = Screen.STORAGE;
-            boolean ask = customPending && Environment.isExternalStorageManager();
+            boolean ask = customPending && GameFolders.hasAllFilesAccess();
             customPending = false;
             if (ask) pickCustomFolder();
             else storageMessage = "Cerulean needs All files access to use your folder.";
@@ -624,8 +646,13 @@ public final class SetupActivity extends Activity {
 
     private void play() {
         markSeen();
-        startActivity(new Intent(this, GamePickerActivity.class).putExtra(GamePickerActivity.EXTRA_PLAY, title)
-                          .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        // The cart the picker opened this for (EXTRA_CART), when this setup was of its game: a mod cart stays a mod
+        // cart (a bare title follows the mod list as it is, which the picker switches only when the game starts)
+        String cart = getIntent().getStringExtra(GamePickerActivity.EXTRA_CART);
+        Intent picker = new Intent(this, GamePickerActivity.class);
+        if (cart != null && title.equals(getIntent().getStringExtra(EXTRA_TITLE))) picker.putExtra(GamePickerActivity.EXTRA_CART, cart);
+        else picker.putExtra(GamePickerActivity.EXTRA_PLAY, title);
+        startActivity(picker.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         finish();
     }
 

@@ -31,6 +31,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- home-screen shortcuts (GamePickerActivity.addToHomeScreen): a task of its own, so the launcher's
+             FLAG_ACTIVITY_CLEAR_TASK can't end a running game -->
+        <activity android:name=".ShortcutActivity" android:exported="true" android:taskAffinity="dev.lgpe.port.shortcut"
+                  android:excludeFromRecents="true" android:noHistory="true"
+                  android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".SetupActivity" android:exported="false" android:launchMode="singleTop"
                   android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|uiMode|smallestScreenSize"
                   android:screenOrientation="sensorLandscape" />

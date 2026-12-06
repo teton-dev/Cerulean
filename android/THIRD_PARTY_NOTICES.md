@@ -65,3 +65,11 @@ is at <https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz>, and Termux'
 <https://github.com/termux/termux-packages/tree/master/packages/libiconv>.
 
 `tools/clang_kit.py` is adapted from ExaltDS's `android/exalt/clang-kit.py` (Zakuroishi, MIT).
+
+## The game picker
+
+| Component | License |
+| --- | --- |
+| The cartridge (`assets/cart/cart.mesh`): based on ["Nintendo Switch Cartridge"](https://sketchfab.com/3d-models/nintendo-switch-cartridge-94e7c74e664849d490f136cb8acca86a) by [crocoman2019](https://sketchfab.com/crocoman2019). Changed: converted by Twinleaf's `tools/switch_cart.py`, without the model's label texture; Cerulean draws its own labels. | [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/) |
+| `CartStage.java` and `Glass.java`: from EmblemDS (Zakuroishi; fearkov, Sekyleky), by way of Twinleaf (the BDSP port) | MIT (`EmblemDS.txt`), with Twinleaf's changes under GPL-3.0-or-later |
+| `CartList.java` (the list beside the carts) and `Glass.row`: after EmblemDS's game list (`GamePicker`: the strip of games, the glass lines) | MIT (`EmblemDS.txt`) and GPL-3.0-or-later |

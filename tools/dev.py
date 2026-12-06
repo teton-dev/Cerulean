@@ -46,7 +46,7 @@ import build_android_gamelib  # noqa: E402  (the game library: its id, flags and
 WORK = Path(os.environ.get('LGPE_WORK') or ROOT / 'work')
 OUT = Path(os.environ.get('LGPE_OUT') or WORK)
 DEPS = WORK / 'android-deps'
-RUNTIME_BUILD = OUT / 'android-runtime33'
+RUNTIME_BUILD = OUT / 'android-runtime29'  # (a new folder per API level: CMake keeps its feature checks in the cache)
 NATIVE_OUT = OUT / 'android-native'
 KIT_OUT = OUT / 'android-kit'
 GRADLE_BUILD = OUT / 'android-gradle'
@@ -57,7 +57,7 @@ CLANG_CACHE = Path(os.environ.get('LGPE_CLANG_CACHE') or WORK / 'downloads/clang
 PYTHON_PACKAGE = WORK / 'downloads/python-android/python-3.15.2-aarch64-linux-android.tar.gz'
 PACKAGE = 'dev.lgpe.port'
 EXT = f'/sdcard/Android/data/{PACKAGE}/files'
-TITLES = {'pikachu': 0, 'eevee': 1}  # picker button order
+TITLES = ('eevee', 'pikachu')
 # Per-title gamelib inputs (the flags and the files compiled at -O0: build_android_gamelib.py).
 GAMELIB = {
     'pikachu': {'generated': 'pikachu/generated-android-low', 'output': 'pikachu/android-arm64-low',
@@ -140,7 +140,7 @@ def cmd_runtime(args):
         run([cmake, '-S', ROOT / 'android', '-B', RUNTIME_BUILD, '-G', 'Ninja',
              f'-DCMAKE_MAKE_PROGRAM={ninja.as_posix()}',
              f'-DCMAKE_TOOLCHAIN_FILE={ndk.as_posix()}/build/cmake/android.toolchain.cmake',
-             '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-33', '-DANDROID_STL=c++_shared',
+             '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-29', '-DANDROID_STL=c++_shared',
              '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
              f'-DLGPE_PYTHON={sys.executable}', f'-DLGPE_SDL={tool("sdl").as_posix()}', f'-DLGPE_NATIVE_OUTPUT={NATIVE_OUT}',
              f'-DLGPE_FFMPEG={DEPS}/ffmpeg', f'-DLGPE_VMA={DEPS}/VulkanMemoryAllocator-3.3.0',
@@ -242,14 +242,9 @@ def cmd_stop(args):
 def cmd_launch(args):
     adb(args, 'shell', 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
     cmd_stop(args)
-    adb(args, 'shell', 'am', 'start', '-W', '-n', f'{PACKAGE}/.GamePickerActivity')
-    time.sleep(1.5)
-    # The picker is split down the middle at 1920x1080 (GamePickerView): a tap selects a game, a tap on the selected one
-    # starts it.
-    x = str(480 + 960 * TITLES[args.title])
-    adb(args, 'shell', 'input', 'tap', x, '540')
-    time.sleep(0.5)
-    adb(args, 'shell', 'input', 'tap', x, '540')
+    # The picker starts the title it is given (GamePickerActivity EXTRA_PLAY): the cart that larecomp.ini's mod list
+    # makes it (Polished Pikachu / Enhanced Eevee with "mod = polished-pikachu-enhanced-eevee"), the list unchanged.
+    adb(args, 'shell', 'am', 'start', '-W', '-n', f'{PACKAGE}/.GamePickerActivity', '--es', 'play', args.title)
 
 
 def script_ms(tokens):
