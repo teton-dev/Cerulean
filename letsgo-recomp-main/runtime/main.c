@@ -243,6 +243,7 @@ int main(int argc, char **argv) {
         { extern void fps60_configure(void); fps60_configure(); }  // (runtime/hle/fps60.c: the launcher's 60 fps option)
         { extern void fadefx_configure(void); fadefx_configure(); }  // (runtime/hle/fadefx.c: the trainer transition)
         { extern void wildbattle_configure(void); wildbattle_configure(); }  // (runtime/hle/wildbattle.c: the wild battles option)
+        { extern void file_heap_configure(void); file_heap_configure(); }  // (runtime/hle/file_heap.c: issue #55)
         { extern void chaining_configure(void); chaining_configure(); }  // (runtime/hle/chaining.c: Better Chaining)
         { extern void caught_icon_configure(void); caught_icon_configure(); }  // (runtime/hle/caught_icon.c: after wildbattle's)
         { extern void cerulean_booted(void); cerulean_booted(); }  // (runtime/cerulean.c: the sidebar's switches know the build now)
